@@ -1,0 +1,30 @@
+# 7 份場域 CSV 已確認為公開資料，隨 repo 上傳。
+
+# 本機時序儲存與上傳原檔（含全部讀值與操作紀錄）
+data_store/
+
+# 產出物，可用 python -m agent replay --demo-confirm 重新產生；
+# 內嵌全部場域資料，因此和 CSV 一樣預設不上傳
+output/
+
+# 設定檔：正式設定後會含企業端資料
+config/config.json
+config/setup_report.md
+
+# 舊版備份，版本歷史改由 Git 保存
+backup_*/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 環境變數與金鑰（CWA_API_KEY、MOENV_API_KEY、AGENT_DB_DSN 只放環境變數）
+.env
+.env.*
+
+# 系統檔
+Thumbs.db
+desktop.ini
+.DS_Store
