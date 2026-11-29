@@ -6,9 +6,11 @@
 
 ## 線上儀表板
 
-回放版儀表板放在 `docs/index.html`，由 GitHub Pages 發布，點連結即可瀏覽。線上版只能看，回報、上傳等寫入功能需要在本機執行 `serve`。更新線上版時，重新執行回放，再把 `output/replay/dashboard.html` 複製成 `docs/index.html` 後提交。
+GitHub Pages 發布 `docs/` 資料夾，網站首頁 `docs/index.html` 是前端畫面示範，依「匯入檔案、選擇基準時間、檢視分析結果」的流程呈現。這一頁不連接後端，可選的檔案是回放已分析過的 7 份 CSV，燈號、告警、決策與任務都取自回放結果。
 
-前端畫面示範放在 `docs/preview.html`（網址為同一網站下的 `preview.html`），依「匯入檔案、選擇基準時間、檢視分析結果」的流程呈現。這一頁不連接後端，可選的檔案是回放已分析過的 7 份 CSV，燈號、告警、決策與任務都取自回放結果。更新時先執行回放，再執行 `python -m agent preview --out docs/preview.html` 後提交。
+十塊的回放版儀表板放在 `docs/replay.html`（網址為同一網站下的 `replay.html`）。線上版只能看，回報、上傳等寫入功能需要在本機執行 `serve`。
+
+更新線上版時，先執行回放，把 `output/replay/dashboard.html` 複製成 `docs/replay.html`，再執行 `python -m agent preview --out docs/index.html`，兩個檔案一起提交。
 
 ## 資料檔
 

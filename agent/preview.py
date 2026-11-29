@@ -4,7 +4,7 @@
 回放(python -m agent replay --demo-confirm)處理過的 7 份 CSV;所有燈號、告警、決策、通知、
 任務與趨勢數值都直接取自回放產出的資料,前端只依基準時間篩選與呈現,不重新判定或計算。
 
-用法:先執行 replay,再執行 python -m agent preview [--out docs/preview.html]
+用法:先執行 replay,再執行 python -m agent preview [--out docs/index.html]
 """
 from __future__ import annotations
 
