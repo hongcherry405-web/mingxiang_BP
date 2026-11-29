@@ -123,7 +123,7 @@ v7.3 以前的【資料】數字(3.1 完整度、R 規則次數、燈號分布�
 
 | # | 偏差 | 程式現況 | v7.10 要改的規格章節 |
 |---|---|---|---|
-| 1 | 10.7 規則 12 與 10.9 的優先順序(2026-11-28 核定) | 規則 12(sunrise_confounded)只套用於 execution_evidence.outcome 為 executed_as_advised 的決策;部分執行、執行其他動作、未執行的 verification.result 維持 unverifiable,reason 為 10.9 指定的原因,不被 sunrise_confounded 覆蓋,也不進入成效驗證;verification.note 只放回報者備註。照建議執行、檢查點晚於日出上限卻填 verified 的決策,10.7 仍擋下 | 10.7 規則 12、10.9 狀態轉換與各回報結果的 reason、14.2.2 |
+| 1 | 10.7 規則 12 與 10.9 的優先順序(2026-11-28 核定) | 規則 12(sunrise_confounded)只套用於 execution_evidence.outcome 為 executed_as_advised 的決策;部分執行、執行其他動作、未執行的 verification.result 維持 unverifiable,reason 為 10.9 指定的原因,不被 sunrise_confounded 覆蓋,也不進入成效驗證;verification.note 只放回報者備註。照建議執行、檢查點晚於日出上限卻填 verified 的決策,10.7 仍擋下(尚未回報或沒有 execution_evidence 的決策照舊檢查;此範圍經專案負責人 2026-11-28 確認維持) | 10.7 規則 12、10.9 狀態轉換與各回報結果的 reason、14.2.2 |
 | 2 | 「原因不明現場確認」改歸紀錄驗證類(2026-11-28 核定) | 列入紀錄驗證類;COMMON_FIELDS 之外必填確認時間、現場觀察結果、判定的實際原因。未標記完成為 pending,欄位齊全為 verified,缺欄位為 unverifiable 並列出缺少的欄位,不會判為 failed,也不另開資料中斷任務。第 3 塊回填表單、14.3 第 9 項任務進度、expected_effect(「必填回填欄位齊全」)已同步 | 13.7 分類表與必填欄位、13.1 任務類型表、10.6 第 3 塊、14.3 第 9 項、第 10 節 expected_effect |
 | 3 | AQ-04 啟動豁免(乙案,2026-11-28 核准) | 空品站資料起點後的前 11 小時不檢查 AQ-04、不開「檢查感測與傳輸」任務(`aq04_startup_exempt`) | 9.6 AQ-04 觸發條件、13.1 資料中斷任務的 AQ-04 說明、第 15 節空品相關驗收 |
 | 4 | 10.6 第 8 塊達量測上限的標示 | 依 5.3 以紅色三角標出、不畫進數列;10.6 第 8 塊原文沒有寫到 | 10.6 第 8 塊、5.3 |

@@ -1,0 +1,322 @@
+"""前端畫面示範:匯入檔案、基準時間、分析結果(依「前端操作流程與結果呈現」需求)。
+
+這一頁只是畫面示範,不連接後端、不能真的匯入或分析新檔案。頁面上可選的「檔案」是已經由後端
+回放(python -m agent replay --demo-confirm)處理過的 7 份 CSV;所有燈號、告警、決策、通知、
+任務與趨勢數值都直接取自回放產出的資料,前端只依基準時間篩選與呈現,不重新判定或計算。
+
+用法:先執行 replay,再執行 python -m agent preview [--out docs/preview.html]
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+
+from .engine import OUT_DIR
+
+REPLAY_HTML = os.path.join(OUT_DIR, "replay", "dashboard.html")
+DEFAULT_OUT = os.path.join(OUT_DIR, "preview", "index.html")
+
+
+def load_replay_payload(path=REPLAY_HTML):
+    with open(path, encoding="utf-8") as fh:
+        html = fh.read()
+    m = re.search(r'<script id="data" type="application/json">(.*?)</script>', html, re.S)
+    if not m:
+        raise ValueError(f"{path} 內沒有儀表板資料")
+    return json.loads(m.group(1).replace("<\\/", "</"))
+
+
+def _hour(ts):
+    return (ts or "")[:16]
+
+
+def build_preview_payload(D):
+    """把回放資料依檔案(場域)切開。每份檔案只帶自己的資料,不混入其他檔案或批次。"""
+    hours = D["hours"]
+    meta = (D.get("export_meta") or {}).get("sites", {})
+    batches = {b["source_id"]: b for b in D.get("batches", []) if b.get("status") == "active"}
+    sources = {s["site"]: s for s in D.get("sources", []) if s.get("site")}
+    files = []
+    for site in D["sites"]:
+        sid = site["id"]
+        m = meta.get(sid)
+        src = sources.get(sid)
+        if not m or not src:
+            continue
+        i0 = hours.index(m["data_start"]) if m["data_start"] in hours else 0
+        i1 = hours.index(m["data_end"]) if m["data_end"] in hours else len(hours) - 1
+        b = batches.get(src["source_id"], {})
+        fb = {int(k) - i0: v for k, v in (D.get("fallbacks", {}).get(sid) or {}).items() if i0 <= int(k) <= i1}
+        trends = []
+        for c in (D.get("trends", {}).get(sid) or []):
+            c2 = dict(c)
+            c2["series"] = []
+            for s in c["series"]:
+                s2 = dict(s)
+                for k in ("values", "flagged", "upper"):
+                    if s.get(k) is not None:
+                        s2[k] = s[k][i0:i1 + 1]
+                c2["series"].append(s2)
+            trends.append(c2)
+        river = (D.get("river") or {}).get(sid)
+        files.append({
+            "file": src["name"], "site": sid, "site_name": site["name"], "type": site["type"],
+            "hours": hours[i0:i1 + 1], "lights": D["lights"][sid][i0:i1 + 1], "fallbacks": fb,
+            "trends": trends, "river": river[i0:i1 + 1] if river else None,
+            "decisions": [d for d in D.get("decisions", []) if d["site"] == sid],
+            "notes": [n for n in D.get("notes", []) if n.get("site") == sid],
+            "alerts": [a for a in D.get("alerts", []) if a.get("site") == sid],
+            "tasks": [t for t in D.get("tasks", []) if t["site"] == sid],
+            "source": {"name": src["name"], "period": src.get("period"), "hours": src.get("hours"),
+                       "basis": src.get("basis"), "entry": src.get("entry"),
+                       "batch_id": b.get("batch_id"), "summary": b.get("summary")},
+            # 回放不使用即時外部資料(第 16 節),本次分析實際使用的外部資料為空
+            "external": [],
+        })
+    return {"generated_at": D.get("generated_at"), "mode": D.get("mode"),
+            "spec_version": (D.get("export_meta") or {}).get("spec_version"), "files": files}
+
+
+def write_preview(payload, path=DEFAULT_OUT):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    data = json.dumps(payload, ensure_ascii=False, default=str).replace("</", "<\\/")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(TEMPLATE.replace("__DATA__", data))
+    return path
+
+
+TEMPLATE = r"""<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIoT 分析結果</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1b2430;--muted:#5b6675;--line:#e2e6eb;--accent:#2f6fde;--grid:#e2e6eb;
+--s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a;--raw:#8b94a1;--flag:#c9342f;--bad:#c9342f}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#12161c;--card:#1b2129;--ink:#e6eaef;--muted:#9aa4b1;--line:#2c3440;--accent:#6c9cf0;--grid:#2c3440;--bad:#e5534b}}
+:root[data-theme="dark"]{--bg:#12161c;--card:#1b2129;--ink:#e6eaef;--muted:#9aa4b1;--line:#2c3440;--accent:#6c9cf0;--grid:#2c3440;--bad:#e5534b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 "Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+header h1{font-size:17px;margin:0}
+.badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:var(--line);color:var(--ink)}
+.badge.demo{background:#6b4fd8;color:#fff}
+main{max-width:1080px;margin:0 auto;padding:14px 16px 40px;display:flex;flex-direction:column;gap:14px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-width:0}
+section h2{font-size:15px;margin:0 0 10px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+section h2 small{color:var(--muted);font-weight:normal;font-size:12px}
+.muted{color:var(--muted)}.small{font-size:12px}
+button,select,input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:5px 9px}
+button{cursor:pointer}button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+.drop{border:2px dashed var(--line);border-radius:10px;padding:14px;text-align:center}
+.filemeta{margin-top:10px;font-size:13px}
+.notice{margin-top:8px;font-size:12px;color:var(--bad)}
+#alertBox{border-width:3px}
+.alert-item{border-left:3px solid var(--line);padding:4px 10px;margin:6px 0}
+.dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+.big{font-size:20px;font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px;margin-top:10px}
+.kpi{border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.kpi .v{font-size:18px;font-weight:600}
+.spark{display:flex;gap:1px;height:12px;margin-top:6px}.spark i{flex:1;border-radius:1px}
+.chart{margin-top:10px}.chart h3{font-size:13px;margin:0 0 4px}
+.chart svg{width:100%;height:auto;display:block}
+.list .item{border-bottom:1px solid var(--line);padding:8px 0}.list .item:last-child{border-bottom:0}
+.meta{color:var(--muted);font-size:12px}
+details summary{cursor:pointer;color:var(--accent)}
+pre{white-space:pre-wrap;word-break:break-word;margin:4px 0;font:inherit;font-size:13px}
+.tbl{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{border-bottom:1px solid var(--line);padding:6px;text-align:left;vertical-align:top}th{color:var(--muted);font-weight:600}
+td.nw{white-space:nowrap}
+.p1{color:var(--bad);font-weight:700}
+.chk{display:flex;gap:6px;align-items:center}
+@media (max-width:600px){header h1{font-size:15px}.big{font-size:18px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>AIoT 決策 Agent · 分析結果</h1>
+  <span class="badge demo">畫面示範:未連接後端</span>
+  <span class="muted small" id="genInfo"></span>
+  <span style="flex:1"></span>
+  <button id="theme" type="button">深/淺</button>
+</header>
+<main>
+  <section>
+    <h2>匯入檔案<small>畫面示範:可從下方選擇已由後端分析的檔案</small></h2>
+    <div class="drop">
+      <div class="row" style="justify-content:center">
+        <label class="small" for="fileInput">選擇檔案</label>
+        <input type="file" id="fileInput" accept=".csv,.txt">
+        <span class="muted small">或</span>
+        <select id="fileSel" aria-label="已分析的檔案"></select>
+      </div>
+      <div class="notice" id="fileNotice" hidden></div>
+    </div>
+    <div class="filemeta" id="fileMeta"></div>
+    <div class="row" style="margin-top:12px">
+      <b>分析基準時間</b>
+      <input type="date" id="baseDate" aria-label="基準日期">
+      <select id="baseHour" aria-label="基準小時"></select>
+      <button type="button" id="toLatest">回到檔案最後時間</button>
+      <span class="muted small" id="rangeInfo"></span>
+    </div>
+  </section>
+
+  <section id="alertBox"><h2>預警<small id="alertSub"></small></h2><div id="alerts"></div></section>
+  <section><h2>目前狀況<small>基準時間當下</small></h2><div id="status"></div></section>
+  <section><h2>趨勢<small>截至基準時間</small></h2>
+    <div class="row"><label for="trWin" class="small">期間</label><select id="trWin"><option value="168">近 7 日</option><option value="720">近 30 日</option><option value="all">全部</option></select></div>
+    <div id="trends"></div></section>
+  <section><h2>決策與通知<small>後端產生的決策、通知及其狀態</small></h2><div id="decisions" class="list"></div></section>
+  <section><h2>處理任務<small>後端產生的任務、優先資訊及處理狀態</small></h2><div class="tbl"><table><thead><tr><th>任務</th><th>開啟時間</th><th>類型</th><th>優先</th><th>現象</th><th>派給與狀態</th></tr></thead><tbody id="tasks"></tbody></table></div><div id="tasksEmpty"></div></section>
+  <section><h2>資料來源<small>本次匯入檔案與本次分析實際使用的外部資料</small></h2><div id="sources"></div></section>
+  <section><h2>匯出<small>範圍:本次檔案,截至基準時間</small></h2>
+    <div class="row" id="exOpts">
+      <label class="chk"><input type="checkbox" value="hourly" checked>逐小時燈號(CSV)</label>
+      <label class="chk"><input type="checkbox" value="alerts" checked>告警紀錄(CSV)</label>
+      <label class="chk"><input type="checkbox" value="decisions" checked>決策與通知(CSV)</label>
+      <label class="chk"><input type="checkbox" value="tasks" checked>處理任務(CSV)</label>
+      <label class="chk"><input type="checkbox" value="json">完整紀錄(JSON)</label>
+    </div>
+    <div class="row" style="margin-top:10px"><button class="primary" type="button" id="exBtn">下載所選內容</button><span class="muted small">CSV 為 UTF-8(含 BOM),可直接用 Excel 開啟。</span></div>
+  </section>
+</main>
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const P=JSON.parse(document.getElementById('data').textContent);
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// 燈號名稱與代碼由後端回傳;此處只把名稱對到顯示顏色,不在兩套燈號之間互相推定
+const LN=['正常','注意','警告','危險','無法判斷','不在期間','無資料','綠燈','黃燈','橘燈','紅燈','紫燈','褐紅燈'];
+const LCOL=['#2e9e5b','#d8a400','#e0702a','#c9342f','#8b94a1','#cfd5dc','#cfd5dc','#2e9e5b','#d8a400','#e0702a','#c9342f','#8e44ad','#7e1f2f'];
+const NAME2CODE=Object.fromEntries(LN.map((n,i)=>[n,i]));
+let F=null,H=0;
+$('genInfo').textContent=`後端回放產出 ${String(P.generated_at||'').replace('T',' ').slice(0,16)} · 規格 ${P.spec_version||''}`;
+
+// ---- 匯入與基準時間 ----
+$('fileSel').innerHTML='<option value="">選擇已分析的檔案</option>'+P.files.map((f,i)=>`<option value="${i}">${esc(f.file)}(${esc(f.site_name)})</option>`).join('');
+$('fileInput').onchange=e=>{const f=e.target.files[0];if(!f)return;
+  const i=P.files.findIndex(x=>x.file===f.name);
+  if(i>=0){$('fileNotice').hidden=true;$('fileSel').value=i;pick(i)}
+  else{$('fileNotice').hidden=false;$('fileNotice').textContent=`「${f.name}」尚未由後端分析。此頁為畫面示範,不連接後端,請從右側選單選擇已分析的檔案。`}};
+$('fileSel').onchange=()=>{$('fileNotice').hidden=true;if($('fileSel').value!=='')pick(+$('fileSel').value)};
+$('baseHour').innerHTML=Array.from({length:24},(_,h)=>`<option value="${String(h).padStart(2,'0')}">${String(h).padStart(2,'0')}:00</option>`).join('');
+function setBase(i){H=Math.max(0,Math.min(F.hours.length-1,i));const t=F.hours[H];$('baseDate').value=t.slice(0,10);$('baseHour').value=t.slice(11,13);render()}
+function fromInputs(){if(!F)return;const d=$('baseDate').value,h=$('baseHour').value;if(!d)return;let key=`${d} ${h}:00`;
+  if(key<F.hours[0])key=F.hours[0];if(key>F.hours[F.hours.length-1])key=F.hours[F.hours.length-1];
+  let i=F.hours.indexOf(key);if(i<0){i=F.hours.findIndex(x=>x>key);if(i<0)i=F.hours.length-1}setBase(i)}
+$('baseDate').onchange=fromInputs;$('baseHour').onchange=fromInputs;$('toLatest').onclick=()=>F&&setBase(F.hours.length-1);
+function pick(i){F=P.files[i];const a=F.hours[0],b=F.hours[F.hours.length-1];
+  $('baseDate').min=a.slice(0,10);$('baseDate').max=b.slice(0,10);
+  $('rangeInfo').textContent=`可選範圍 ${a} 至 ${b}`;
+  const s=F.source.summary||{};
+  $('fileMeta').innerHTML=`<b>${esc(F.file)}</b> · 場域 ${esc(F.site_name)}(${esc(F.source.basis||'')}) · 資料期間 ${esc(a)} 至 ${esc(b)} · ${esc(s.rows??F.source.hours)} 小時${s.missing_hours!=null?`,缺 ${esc(s.missing_hours)} 小時`:''}`;
+  setBase(F.hours.length-1)}
+
+// ---- 共用 ----
+const now=()=>F.hours[H];
+function alStatusAt(a,t){if(a.status==='已作廢')return '已作廢';if(a.resolved_at&&a.resolved_at.slice(0,16)<=t)return '已解除';return '觸發中'}
+function dayCoverage(h){const L=F.lights,day=F.hours[h].slice(0,10);let exp=0,act=0;
+  for(let k=h;k>=0&&F.hours[k].slice(0,10)===day;k--){if(L[k]===5)continue;exp++;if(L[k]!==6)act++}
+  return exp?{pct:(act/exp*100).toFixed(1),act,exp}:null}
+function valAt(s,h){return s.values?s.values[h]:null}
+
+function render(){if(!F)return;const t=now(),code=F.lights[H],col=LCOL[code];
+  // 預警:外框顏色依後端回傳的燈號
+  $('alertBox').style.borderColor=col;
+  const act=F.alerts.filter(a=>a.type!=='狀態通知'&&a.first_time.slice(0,16)<=t&&alStatusAt(a,t)==='觸發中');
+  const fb=F.fallbacks[H],cov=dayCoverage(H);
+  $('alertSub').textContent=`${t} · 燈號 ${LN[code]}`;
+  let ah=act.length?act.map(a=>`<div class="alert-item" style="border-color:${col}"><b class="p1">${esc(a.type)}</b> · 觸發時間 ${esc(a.first_time.slice(0,16))}<br>${esc(a.reason)}${(a.source_levels||[]).length?`<div class="meta">來源等級:${esc(a.source_levels.join('、'))}</div>`:''}</div>`).join('')
+    :'<p class="muted" style="margin:0">基準時間沒有觸發中的告警。</p>';
+  const ds=[];if(fb)ds.push(`備援模式 ${esc(fb)} 啟動中`);
+  if(code===6)ds.push('此小時無資料');if(code===4)ds.push('此小時無法判斷');
+  ds.push(cov?`當日資料覆蓋率 ${cov.pct}%(實有 ${cov.act} 小時 ÷ 應有 ${cov.exp} 小時)`:'當日無應有小時');
+  $('alerts').innerHTML=ah+`<div class="meta" style="margin-top:8px">資料狀態:${ds.join(';')}</div>`;
+
+  // 目前狀況
+  let sp='';for(let k=Math.max(0,H-47);k<=H;k++)sp+=`<i style="background:${LCOL[F.lights[k]]}" title="${esc(F.hours[k])} ${LN[F.lights[k]]}"></i>`;
+  const kp=[];F.trends.forEach(c=>c.series.forEach(s=>{if(s.raw)return;const v=valAt(s,H);const fl=s.flagged&&s.flagged[H]!=null;
+    kp.push(`<div class="kpi"><div class="meta">${esc(c.series.length>1?s.name:c.title)}</div><div class="v">${v==null?(fl?`${s.flagged[H]}<span class="small muted">(被感測器規則排除)</span>`:'<span class="muted">缺值</span>'):esc(v)} <span class="small muted">${esc(c.unit||'')}</span></div></div>`)}));
+  const r=F.river&&F.river[H];
+  if(r){kp.push(`<div class="kpi"><div class="meta">DO 預警</div><div class="v">${r.q==='有效'?`<span class="dot" style="background:${LCOL[NAME2CODE[r.light]??4]}"></span>${esc(r.light)}`:'無法判斷'}</div><div class="meta">${r.q==='有效'?`原始 ${esc(r.raw)} mg/L,取位 ${esc(r.r.toFixed(1))},${esc(r.pts)} 點`:`原始 ${esc(r.raw??'缺測')}(${esc(r.q)})`}</div></div>`);
+    kp.push(`<div class="kpi"><div class="meta">RPI</div><div class="v">${r.rpi?esc(r.rpi):'資料不足'}</div><div class="meta">${r.rpi?esc(r.rpi_level):(r.rpi_missing||[]).length?'缺 '+esc(r.rpi_missing.join('、')):''}</div></div>`)}
+  $('status').innerHTML=`<div><span class="dot" style="background:${col}"></span><span class="big">${esc(F.site_name)} · ${LN[code]}</span>${fb?` <span class="badge">${esc(fb)}</span>`:''}</div>
+    <div class="spark" aria-label="近 48 小時燈號">${sp}</div><div class="meta">近 48 小時燈號,最右為基準時間</div>
+    <div class="grid">${kp.join('')||'<p class="muted">此場域沒有可顯示的指標。</p>'}</div>`;
+
+  drawTrends();
+
+  // 決策與通知
+  const feed=[...F.decisions.filter(d=>d.time<=t).map(d=>({t:d.time,h:decItem(d)})),
+    ...F.notes.filter(n=>n.time<=t).map(n=>({t:n.time,h:`<div class="item"><div class="meta">${esc(n.time)} · 通知 · ${esc(n.type)}</div><pre>${esc(n.text)}</pre></div>`}))].sort((a,b)=>a.t<b.t?1:-1);
+  showList('decisions',feed.map(x=>x.h),'基準時間以前沒有決策或通知(正常時靜默)。');
+
+  // 處理任務
+  const tk=F.tasks.filter(x=>x.opened<=t).slice().reverse();
+  $('tasks').innerHTML=tk.map(x=>`<tr><td class="nw">${esc(x.id)}</td><td class="nw">${esc(x.opened)}</td><td>${esc(x.type)}</td><td class="nw ${x.priority==='P1'?'p1':''}">${esc(x.priority)}</td><td>${esc(x.phen)}</td><td>${esc(x.role)}<br><span class="meta">${esc(x.status_label||x.status)}</span></td></tr>`).join('');
+  $('tasksEmpty').innerHTML=tk.length?'':'<p class="muted">基準時間以前沒有處理任務。</p>';
+
+  // 資料來源
+  const s=F.source;
+  $('sources').innerHTML=`<table><thead><tr><th>來源</th><th>說明</th></tr></thead><tbody>
+    <tr><td class="nw">本次匯入檔案</td><td><b>${esc(s.name)}</b><br><span class="meta">批號 ${esc(s.batch_id||'')} · ${esc(s.entry||'')} · 場域判斷:${esc(s.basis||'')} · 資料期間 ${esc(s.period||'')}</span></td></tr>
+    <tr><td class="nw">外部資料</td><td>${F.external.length?F.external.map(x=>esc(x.name)).join('、'):'<span class="muted">本次分析未使用外部資料</span>'}</td></tr></tbody></table>`}
+
+function decItem(d){const v=d.verification||{};
+  return `<details class="item"><summary>${esc(d.time)} · ${esc(d.lid)} · 風險 ${esc(d.risk)} · ${esc(d.status)}${d.voided?' · 已作廢':''}</summary>
+  <div class="meta">決策編號 ${esc(d.id)} · 何時做 ${esc(d.when)} · 執行模式 ${esc(d.mode)} · 當時燈號 ${esc(d.light)}${d.confirm?' · 需人工確認':''}${v.result?` · 驗證 ${esc(v.result)}`:''}</div><pre>${esc(d.text)}</pre></details>`}
+const SHOWN={};
+function showList(id,items,empty){const n=SHOWN[id]||30;
+  $(id).innerHTML=items.length?items.slice(0,n).join('')+(items.length>n?`<div class="item"><button type="button" data-more="${id}">顯示更多(共 ${items.length} 則)</button></div>`:''):`<p class="muted">${empty}</p>`}
+document.addEventListener('click',e=>{const m=e.target.dataset&&e.target.dataset.more;if(m){SHOWN[m]=(SHOWN[m]||30)+50;render()}});
+
+// ---- 趨勢圖(後端回傳的逐小時數值,只畫到基準時間)----
+function niceTicks(lo,hi,n=5){const sp=(hi-lo)/n,p=Math.pow(10,Math.floor(Math.log10(sp))),m=sp/p,st=(m<1.5?1:m<3?2:m<7?5:10)*p;const out=[];for(let v=Math.ceil(lo/st)*st;v<=hi+1e-9;v+=st)out.push(+v.toFixed(6));return out}
+function chart(c,i0,i1){const W=760,TH=220,ML=48,MR=12,MT=12,MB=26,TC=['--s1','--s2','--s3'];
+  let lo=Infinity,hi=-Infinity;c.series.forEach(s=>{for(let i=i0;i<=i1;i++)for(const v of [s.values[i],s.flagged?s.flagged[i]:null])if(v!=null){lo=Math.min(lo,v);hi=Math.max(hi,v)}});
+  if(lo===Infinity)return '<p class="muted small">此期間沒有數值。</p>';if(lo===hi){lo-=1;hi+=1}
+  const pad=(hi-lo)*.08;let y0=lo-pad,y1=hi+pad;if(lo>=0&&y0<0)y0=0;
+  const X=i=>ML+(i1===i0?0:(i-i0)/(i1-i0))*(W-ML-MR),Y=v=>MT+(1-(v-y0)/(y1-y0))*(TH-MT-MB),f=n=>n.toFixed(1);let g='';
+  niceTicks(y0,y1).forEach(v=>{g+=`<line x1="${ML}" x2="${W-MR}" y1="${f(Y(v))}" y2="${f(Y(v))}" stroke="var(--grid)"/><text x="${ML-6}" y="${f(Y(v)+4)}" font-size="11" text-anchor="end" fill="var(--muted)">${v}</text>`});
+  (c.refs||[]).filter(r=>r.v>y0&&r.v<y1).forEach(r=>{g+=`<line x1="${ML}" x2="${W-MR}" y1="${f(Y(r.v))}" y2="${f(Y(r.v))}" stroke="var(--muted)" stroke-dasharray="5 4"/><text x="${W-MR-2}" y="${f(Y(r.v)-3)}" font-size="10" text-anchor="end" fill="var(--muted)">${esc(r.label)}</text>`});
+  const n=i1-i0+1,k=Math.max(1,Math.ceil(n/900));
+  c.series.forEach((s,si)=>{const color=s.raw?'var(--raw)':`var(${TC[si%3]})`;let d='',pen=false,fl='';
+    for(let b=i0;b<=i1;b+=k){let sum=null,cnt=0,fv=null,fi=b;for(let i=b;i<=Math.min(i1,b+k-1);i++){const v=s.values[i];if(v!=null){sum=(sum||0)+v;cnt++}const q=s.flagged?s.flagged[i]:null;if(q!=null&&fv===null){fv=q;fi=i}}
+      if(cnt===0)pen=false;else{d+=`${pen?'L':'M'}${f(X(b))} ${f(Y(sum/cnt))}`;pen=true}
+      if(fv!==null){const x=X(fi),y=Y(fv);fl+=`<path d="M${f(x-3)} ${f(y-3)}L${f(x+3)} ${f(y+3)}M${f(x-3)} ${f(y+3)}L${f(x+3)} ${f(y-3)}" stroke="var(--flag)" stroke-width="1.5"/>`}}
+    g+=`<path d="${d}" fill="none" stroke="${color}" stroke-width="${s.raw?1.2:2}" stroke-linejoin="round"${s.raw?' stroke-dasharray="3 2"':''}/>`+fl});
+  g+=`<line x1="${ML}" x2="${W-MR}" y1="${TH-MB}" y2="${TH-MB}" stroke="var(--muted)"/>`;
+  for(let j=0;j<=4;j++){const i=Math.round(i0+(i1-i0)*j/4),hs=F.hours[i]||'';g+=`<text x="${f(X(i))}" y="${TH-8}" font-size="11" text-anchor="${j===0?'start':j===4?'end':'middle'}" fill="var(--muted)">${n<=48?hs.slice(5,16).replace('-','/'):hs.slice(5,10).replace('-','/')}</text>`}
+  const legend=c.series.length>1?`<div class="meta">${c.series.map((s,si)=>`<span style="color:${s.raw?'var(--raw)':`var(${TC[si%3]})`}">━</span> ${esc(s.name)}`).join(' ')}</div>`:'';
+  return legend+`<svg viewBox="0 0 ${W} ${TH}" role="img" aria-label="${esc(c.title)} 趨勢圖" font-family="Noto Sans TC, Microsoft JhengHei, sans-serif">${g}</svg>`}
+function drawTrends(){const w=$('trWin').value,i1=H,i0=w==='all'?0:Math.max(0,H-(+w)+1);
+  $('trends').innerHTML=F.trends.length?F.trends.map(c=>`<div class="chart"><h3>${esc(c.title)}${c.unit?`(${esc(c.unit)})`:''}</h3>${chart(c,i0,i1)}</div>`).join('')
+    +'<p class="meta">虛線為分級門檻;紅色叉號為被感測器規則排除的實測值;斷線為缺值。</p>':'<p class="muted">此場域沒有趨勢資料。</p>'}
+$('trWin').onchange=()=>F&&drawTrends();
+
+// ---- 匯出(本次檔案,截至基準時間)----
+const csv=rows=>'﻿'+rows.map(r=>r.map(v=>{const s=String(v??'');return /[",\n]/.test(s)?`"${s.replace(/"/g,'""')}"`:s}).join(',')).join('\r\n');
+function dl(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+$('exBtn').onclick=()=>{if(!F){alert('請先選擇檔案');return}const t=now(),base=`${F.site}_${F.hours[0].slice(0,10).replace(/-/g,'')}-${t.slice(0,10).replace(/-/g,'')}`;
+  const sel=[...document.querySelectorAll('#exOpts input:checked')].map(x=>x.value);if(!sel.length){alert('請至少選一項');return}
+  if(sel.includes('hourly'))dl(`${base}_hourly.csv`,csv([['時間','燈號','備援模式'],...F.hours.slice(0,H+1).map((h,i)=>[h,LN[F.lights[i]],F.fallbacks[i]||''])]),'text/csv;charset=utf-8');
+  if(sel.includes('alerts'))dl(`${base}_alerts.csv`,csv([['事件編號','類型','原因','首次觸發','狀態(基準時間)'],...F.alerts.filter(a=>a.first_time.slice(0,16)<=t).map(a=>[a.event_id,a.type,a.reason,a.first_time,alStatusAt(a,t)])]),'text/csv;charset=utf-8');
+  if(sel.includes('decisions'))dl(`${base}_decisions.csv`,csv([['決策編號','時間','動作庫編號','何時做','執行模式','風險','當時燈號','狀態','通知全文'],...F.decisions.filter(d=>d.time<=t).map(d=>[d.id,d.time,d.lid,d.when,d.mode,d.risk,d.light,d.status,d.text])]),'text/csv;charset=utf-8');
+  if(sel.includes('tasks'))dl(`${base}_tasks.csv`,csv([['任務編號','開啟時間','類型','優先級','現象','派給','狀態'],...F.tasks.filter(x=>x.opened<=t).map(x=>[x.id,x.opened,x.type,x.priority,x.phen,x.role,x.status_label||x.status])]),'text/csv;charset=utf-8');
+  if(sel.includes('json'))dl(`${base}_records.json`,JSON.stringify({file:F.file,site:F.site,base_time:t,spec_version:P.spec_version,
+    alerts:F.alerts.filter(a=>a.first_time.slice(0,16)<=t),decisions:F.decisions.filter(d=>d.time<=t),notes:F.notes.filter(n=>n.time<=t),tasks:F.tasks.filter(x=>x.opened<=t)},null,1),'application/json')};
+
+// ---- 主題 ----
+try{const th=localStorage.getItem('preview_theme');if(th)document.documentElement.dataset.theme=th}catch(e){}
+$('theme').onclick=()=>{const cur=document.documentElement.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');const n=cur==='dark'?'light':'dark';document.documentElement.dataset.theme=n;try{localStorage.setItem('preview_theme',n)}catch(e){}};
+
+if(P.files.length){$('fileSel').value='0';pick(0)}
+</script>
+</body>
+</html>
+"""

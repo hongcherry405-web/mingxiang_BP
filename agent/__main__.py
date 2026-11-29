@@ -9,6 +9,7 @@
   python -m agent withdraw 上傳編號 / replace 上傳編號 新檔           批次撤回與替換(3.8.7)
   python -m agent sync                       資料庫唯讀同步(3.8.1;需 db_type 與環境變數 AGENT_DB_DSN)
   python -m agent tools                      列出實作用到的模型與工具(來源與國別)
+  python -m agent preview [--out 路徑]       前端畫面示範(匯入檔案、基準時間、分析結果;不連接後端)
 """
 from __future__ import annotations
 
@@ -363,7 +364,14 @@ def main(argv=None):
     rp.add_argument("file")
     sub.add_parser("sync")
     sub.add_parser("tools")
+    pv = sub.add_parser("preview")
+    pv.add_argument("--out")
     args = ap.parse_args(argv)
+    if args.cmd == "preview":
+        from .preview import DEFAULT_OUT, build_preview_payload, load_replay_payload, write_preview
+        path = write_preview(build_preview_payload(load_replay_payload()), args.out or DEFAULT_OUT)
+        print(f"畫面示範:{path}(資料取自 output/replay/dashboard.html,請先執行 replay)")
+        return 0
     if args.cmd == "setup":
         cmd_setup(args)
     elif args.cmd == "replay":

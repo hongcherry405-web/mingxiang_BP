@@ -416,7 +416,7 @@ const DEC=Object.fromEntries(D.decisions.map(d=>[d.id,d])),TASK=Object.fromEntri
 const notesOf=ref=>{const n=(D.local_notes||{})[ref]||[];return n.length?`<div class="muted">備註:${n.map(x=>`${esc(x.time.slice(0,16))} ${esc(x.action)}:${esc(x.note)}`).join(';')}</div>`:''};
 const LC={'正常':0,'注意':1,'警告':2,'危險':3};
 // ---- 10.9 回報單(第 2 塊卡片與第 5 塊共用)
-function reportForm(d,adv){if(!needLive())return;const pre=adv||'';
+function reportForm(d,adv){const pre=adv||'';const RO=!LIVE||D.mode==='replay';
 modal(`<h3>執行回報 ${esc(d.id)}</h3><div class="meta">${esc(d.time)} · ${esc(siteName[d.site])} · ${esc(d.lid)}</div>
 <form id="repForm" class="rep"><label>as_advised</label><select name="as_advised"><option value="">請選擇</option>${Object.entries(ADV).map(([k,v])=>`<option value="${k}"${k===pre?' selected':''}>${k}(${v})</option>`).join('')}</select>
 <label>executor</label><input name="executor" placeholder="由回報者填寫">
@@ -424,10 +424,10 @@ modal(`<h3>執行回報 ${esc(d.id)}</h3><div class="meta">${esc(d.time)} · ${e
 <label></label><label class="chk"><input type="checkbox" name="confirm_at"> 已確認為實際執行時間</label>
 <label>action_taken</label><input name="action_taken" value="${esc(d.advice||'')}">
 <label>level_taken</label><input name="level_taken">
-<span></span><div class="btns"><button type="submit">送出回報</button><button type="button" id="repCancel">取消</button></div></form>
-<p class="muted" style="font-size:12px">只寫入 execution_report;execution_evidence 由系統依回報內容產生。「未執行」不需填執行時間。</p>`);
+<span></span><div class="btns"><button type="submit"${RO?' disabled title="回放示範不接受回報"':''}>送出回報</button><button type="button" id="repCancel">${RO?'關閉':'取消'}</button></div></form>
+${RO?'<p class="muted" style="font-size:12px"><b>回放示範:只供檢視回報單欄位,無法送出(第 16 節規則 4)。實際回報請用本機 python -m agent serve。</b></p>':''}<p class="muted" style="font-size:12px">只寫入 execution_report;execution_evidence 由系統依回報內容產生。「未執行」不需填執行時間。</p>`);
 $('repCancel').onclick=closeModal;const f=$('repForm');
-f.onsubmit=async e=>{e.preventDefault();const a=f.as_advised.value;
+f.onsubmit=async e=>{e.preventDefault();if(RO)return;const a=f.as_advised.value;
 if(!a){alert('請選擇 as_advised');return}if(!f.executor.value.trim()){alert('executor 須由回報者填寫');return}
 const body={decision_id:d.id,as_advised:a,executor:f.executor.value.trim()};
 if(a!=='未執行'){if(!f.executed_at.value.trim()||!f.confirm_at.checked){alert('請確認或修改為實際執行時間後再送出');return}
@@ -714,8 +714,8 @@ return `<tr><td>${esc(t.id)}<div class="muted">${esc(t.opened)}</div></td><td>${
 // 4 每日自檢
 const sc=upTo(D.selfchecks,now);$('selfcheck').innerHTML=sc.slice(-3).reverse().map(s=>`<div class="item"><div class="meta">${esc(s.time)}${s.failed?' · <b class="p1">失敗,F2</b>':''}</div>${esc(s.text)}</div>`).join('')||'<p class="muted">尚未執行每日自檢。</p>';
 // 5 待回報清單
-const pend=decs.filter(d=>d.kind==='control'&&!d.report.reported&&d.status!=='voided'&&d.status!=='closed');
-$('pending').innerHTML=D.mode==='replay'?'<p class="muted">回放模式不接受人工執行回報(第 16 節規則 4),本塊為空。</p>':
+const pend=decs.filter(d=>d.kind==='control'&&!d.report.reported&&d.status!=='voided'&&(D.mode==='replay'||d.status!=='closed'));   // 回放的 status 為回放結束時的終態,依目前時刻列出未回報者
+$('pending').innerHTML=(D.mode==='replay'?'<p class="muted">回放示範:可開啟回報單檢視,但不接受送出(第 16 節規則 4)。</p>':'')+
 (pend.slice(-60).reverse().map(d=>`<div class="item"><div class="meta">${esc(d.time)} · ${esc(siteName[d.site])} · ${esc(d.lid)} · ${esc(d.status)}</div>${esc(d.id)}:${esc(d.advice||'')}<div class="btns"><button data-repopen="${esc(d.id)}">填寫回報</button></div></div>`).join('')||'<p class="muted">沒有待回報的控制類決策。</p>');
 // 8
 drawTrends(h,site);
@@ -731,8 +731,7 @@ if(d.status==='voided')foot=`<div class="muted">已作廢:${esc((d.voided||{}).r
 else if(d.kind==='control'){
  if(d.report.reported)foot=`<div class="muted">已回報:${esc(d.report.as_advised)}(${esc((d.evidence||{}).outcome||'')})${d.report.late_report?',遲到補登':''}</div>`;
  else if(D.scada_connected&&(d.mode==='auto'||d.mode==='confirm'))foot='<div class="muted">此決策需在 SCADA 確認</div>';
- else if(D.mode==='replay')foot='<div class="muted">回放模式不接受人工執行回報(第 16 節規則 4)</div>';
- else foot=`<div class="btns">${Object.entries(ADV).map(([k,x])=>`<button data-rep="${esc(d.id)}" data-adv="${k}">${x}</button>`).join('')}</div>`}
+ else foot=`${D.mode==='replay'?'<div class="muted">回放示範:按鈕只開啟回報單供檢視,無法送出(第 16 節規則 4)</div>':''}<div class="btns">${Object.entries(ADV).map(([k,x])=>`<button data-rep="${esc(d.id)}" data-adv="${k}">${x}</button>`).join('')}</div>`}
 return `<div class="item"><div class="meta">${esc(d.time)} · ${esc(siteName[d.site])} · ${esc(d.lid)} · 風險${esc(d.risk)} · ${esc(d.mode)} · ${esc(d.status)}${v.result?` · 驗證 ${esc(v.result)}(${esc(v.reason)})`:''}</div>${esc(d.text)}${cost}${foot}</div>`}
 draw();
 </script>
