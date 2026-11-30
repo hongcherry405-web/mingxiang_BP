@@ -3,13 +3,14 @@
   python -m agent setup [--answers 檔案] [--defaults] [--by 確認者]
   python -m agent replay [--demo-confirm] [--sites fishpond,river] [--from 2026-06-20 --to 2026-07-02]
   python -m agent serve [--port 8765] [--as-of 2026-08-24T09:00]   本地儀表板(10.6 十塊,只在本機)
+  python -m agent serve-public                                 公開唯讀歷史資料分析示範
   python -m agent import 檔案 [--site yucheng1] [--preview]          匯入(3.8.2);未填 --site 時依 3.8.3 自動判斷
   python -m agent reassign 資料來源編號 場域代碼                      更正場域(3.8.4)
   python -m agent sources                    列出資料來源(10.6 第 10 塊)
   python -m agent withdraw 上傳編號 / replace 上傳編號 新檔           批次撤回與替換(3.8.7)
   python -m agent sync                       資料庫唯讀同步(3.8.1;需 db_type 與環境變數 AGENT_DB_DSN)
   python -m agent tools                      列出實作用到的模型與工具(來源與國別)
-  python -m agent preview [--out 路徑]       前端畫面示範(匯入檔案、基準時間、分析結果;不連接後端)
+  python -m agent preview [--out 路徑] [--api-base URL]       前端儀表板(內嵌歷史回放，可設定公開分析 API)
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ import json
 import os
 import sys
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from .config import DEFAULT_CONFIG_PATH, Config, env_key_status
 from .dashboard import build_payload, write_html
@@ -164,6 +165,7 @@ def cmd_sync(args):
 
 
 class _Handler(BaseHTTPRequestHandler):
+    timeout = 5
     agent = None
     html_path = None
     cfg = None
@@ -325,12 +327,13 @@ def cmd_serve(args):
         a.export(out)
     html = write_html(build_payload(a, service=svc), os.path.join(out, "dashboard.html"), live=True)
     _Handler.agent, _Handler.html_path, _Handler.cfg, _Handler.service = a, html, cfg, svc
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), _Handler)
-    print(f"儀表板:http://127.0.0.1:{args.port}/ (只在本機;Ctrl+C 結束)")
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    # 本機 Service 共用 SQLite 連線，處理請求的執行緒須與建立連線的執行緒相同。
+    with HTTPServer(("127.0.0.1", args.port), _Handler) as srv:
+        print(f"儀表板:http://127.0.0.1:{args.port}/ (只在本機;Ctrl+C 結束)")
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 
 def main(argv=None):
@@ -349,6 +352,7 @@ def main(argv=None):
     v.add_argument("--port", type=int, default=8765)
     v.add_argument("--demo-confirm", action="store_true")
     v.add_argument("--as-of", dest="as_of")
+    sub.add_parser("serve-public")
     im = sub.add_parser("import")
     im.add_argument("file")
     im.add_argument("--site")
@@ -366,10 +370,14 @@ def main(argv=None):
     sub.add_parser("tools")
     pv = sub.add_parser("preview")
     pv.add_argument("--out")
+    pv.add_argument("--api-base", default="")
     args = ap.parse_args(argv)
+    if args.cmd == "serve-public":
+        from .public_demo import serve
+        return serve()
     if args.cmd == "preview":
         from .preview import DEFAULT_OUT, build_preview_payload, load_replay_payload, write_preview
-        path = write_preview(build_preview_payload(load_replay_payload()), args.out or DEFAULT_OUT)
+        path = write_preview(build_preview_payload(load_replay_payload()), args.out or DEFAULT_OUT, api_base=args.api_base)
         print(f"畫面示範:{path}(資料取自 output/replay/dashboard.html,請先執行 replay)")
         return 0
     if args.cmd == "setup":

@@ -6,11 +6,11 @@
 
 ## 線上儀表板
 
-GitHub Pages 發布 `docs/` 資料夾，網站首頁 `docs/index.html` 是前端畫面示範，依「匯入檔案、選擇基準時間、檢視分析結果」的流程呈現。這一頁不連接後端，可選的檔案是回放已分析過的 7 份 CSV，燈號、告警、決策與任務都取自回放結果。
+GitHub Pages 發布 `docs/`，首頁 `docs/index.html` 內嵌歷史回放，保留場域、基準時間、趨勢及匯出操作。設定 HTTPS API 後，首頁會以健康檢查確認連線，使用者可請 Python 後端分析核准的歷史 CSV。介面會分別顯示連線狀態和結果來源，分析失敗時回到內嵌回放。
 
-十塊的回放版儀表板放在 `docs/replay.html`（網址為同一網站下的 `replay.html`）。線上版只能看，回報、上傳等寫入功能需要在本機執行 `serve`。
+十塊的回放版儀表板位於 `docs/replay.html`。上傳、回報及場域更正等操作由本機 `serve` 提供。請見 [Render 唯讀展示部署手冊](docs/render-deployment.md)。
 
-更新線上版時，先執行回放，把 `output/replay/dashboard.html` 複製成 `docs/replay.html`，再執行 `python -m agent preview --out docs/index.html`，兩個檔案一起提交。
+若要更新內嵌資料，請在隔離的工作副本以核准公開的 CSV 執行回放，再從該回放產出更新兩個頁面。已設定後端時，重新產生首頁請保留 `--api-base`。
 
 ## 資料檔
 

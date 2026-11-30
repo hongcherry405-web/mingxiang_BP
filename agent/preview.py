@@ -1,13 +1,12 @@
 """前端畫面示範:匯入檔案、基準時間、分析結果(依「前端操作流程與結果呈現」需求)。
 
-這一頁只是畫面示範,不連接後端、不能真的匯入或分析新檔案。頁面上可選的「檔案」是已經由後端
-回放(python -m agent replay --demo-confirm)處理過的 7 份 CSV;所有燈號、告警、決策、通知、
-任務與趨勢數值都直接取自回放產出的資料,前端只依基準時間篩選與呈現,不重新判定或計算。
+內嵌回放資料供離線使用。設定公開 API 時可另外向 Python 後端查詢核准的歷史 CSV 分析。
 
 用法:先執行 replay,再執行 python -m agent preview [--out docs/index.html]
 """
 from __future__ import annotations
 
+from html import escape
 import json
 import os
 import re
@@ -78,11 +77,11 @@ def build_preview_payload(D):
             "spec_version": (D.get("export_meta") or {}).get("spec_version"), "files": files}
 
 
-def write_preview(payload, path=DEFAULT_OUT):
+def write_preview(payload, path=DEFAULT_OUT, api_base=""):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     data = json.dumps(payload, ensure_ascii=False, default=str).replace("</", "<\\/")
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write(TEMPLATE.replace("__DATA__", data))
+        fh.write(TEMPLATE.replace("__API_BASE__", escape(api_base, quote=True)).replace("__DATA__", data))
     return path
 
 
@@ -90,6 +89,7 @@ TEMPLATE = r"""<!doctype html>
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
+<meta name="agent-api-base" content="__API_BASE__">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AIoT 分析結果</title>
 <style>
@@ -139,17 +139,26 @@ td.nw{white-space:nowrap}
 <body>
 <header>
   <h1>AIoT 決策 Agent · 分析結果</h1>
-  <span class="badge demo">畫面示範:未連接後端</span>
+  <span class="badge" id="connection" role="status">未連結後端</span>
+  <span class="badge demo" id="resultMode">歷史回放</span>
   <span class="muted small" id="genInfo"></span>
   <span style="flex:1"></span>
   <button id="theme" type="button">深/淺</button>
 </header>
 <main>
   <section>
-    <h2>匯入檔案<small>畫面示範:可從下方選擇已由後端分析的檔案</small></h2>
+    <h2>選擇分析資料</h2>
+    <div class="row" style="margin-bottom:10px">
+      <label for="apiSite">後端核准場域</label>
+      <select id="apiSite" disabled></select>
+      <button id="runAnalysis" type="button" disabled>取得後端分析</button>
+      <button id="reconnect" type="button" hidden>重新連線</button>
+      <button id="showReplay" type="button" hidden>返回歷史回放</button>
+      <span id="apiMessage" class="muted small" role="status"></span>
+    </div>
     <div class="drop">
       <div class="row" style="justify-content:center">
-        <label class="small" for="fileInput">選擇檔案</label>
+        <label class="small" for="fileInput">以檔名查找既有資料（唯讀）</label>
         <input type="file" id="fileInput" accept=".csv,.txt">
         <span class="muted small">或</span>
         <select id="fileSel" aria-label="已分析的檔案"></select>
@@ -173,7 +182,7 @@ td.nw{white-space:nowrap}
     <div id="trends"></div></section>
   <section><h2>決策與通知<small>後端產生的決策、通知及其狀態</small></h2><div id="decisions" class="list"></div></section>
   <section><h2>處理任務<small>後端產生的任務、優先資訊及處理狀態</small></h2><div class="tbl"><table><thead><tr><th>任務</th><th>開啟時間</th><th>類型</th><th>優先</th><th>現象</th><th>派給與狀態</th></tr></thead><tbody id="tasks"></tbody></table></div><div id="tasksEmpty"></div></section>
-  <section><h2>資料來源<small>本次匯入檔案與本次分析實際使用的外部資料</small></h2><div id="sources"></div></section>
+  <section><h2>資料來源<small>本次資料檔案與外部資料可用狀態</small></h2><div id="sources"></div></section>
   <section><h2>匯出<small>範圍:本次檔案,截至基準時間</small></h2>
     <div class="row" id="exOpts">
       <label class="chk"><input type="checkbox" value="hourly" checked>逐小時燈號(CSV)</label>
@@ -187,7 +196,8 @@ td.nw{white-space:nowrap}
 </main>
 <script id="data" type="application/json">__DATA__</script>
 <script>
-const P=JSON.parse(document.getElementById('data').textContent);
+const REPLAY=JSON.parse(document.getElementById('data').textContent);
+let P=REPLAY;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 // 燈號名稱與代碼由後端回傳;此處只把名稱對到顯示顏色,不在兩套燈號之間互相推定
@@ -195,14 +205,13 @@ const LN=['正常','注意','警告','危險','無法判斷','不在期間','無
 const LCOL=['#2e9e5b','#d8a400','#e0702a','#c9342f','#8b94a1','#cfd5dc','#cfd5dc','#2e9e5b','#d8a400','#e0702a','#c9342f','#8e44ad','#7e1f2f'];
 const NAME2CODE=Object.fromEntries(LN.map((n,i)=>[n,i]));
 let F=null,H=0;
-$('genInfo').textContent=`後端回放產出 ${String(P.generated_at||'').replace('T',' ').slice(0,16)} · 規格 ${P.spec_version||''}`;
 
 // ---- 匯入與基準時間 ----
-$('fileSel').innerHTML='<option value="">選擇已分析的檔案</option>'+P.files.map((f,i)=>`<option value="${i}">${esc(f.file)}(${esc(f.site_name)})</option>`).join('');
+
 $('fileInput').onchange=e=>{const f=e.target.files[0];if(!f)return;
   const i=P.files.findIndex(x=>x.file===f.name);
   if(i>=0){$('fileNotice').hidden=true;$('fileSel').value=i;pick(i)}
-  else{$('fileNotice').hidden=false;$('fileNotice').textContent=`「${f.name}」尚未由後端分析。此頁為畫面示範,不連接後端,請從右側選單選擇已分析的檔案。`}};
+  else{$('fileNotice').hidden=false;$('fileNotice').textContent=`「${f.name}」尚未由後端分析。請使用選單查找既有資料。`}};
 $('fileSel').onchange=()=>{$('fileNotice').hidden=true;if($('fileSel').value!=='')pick(+$('fileSel').value)};
 $('baseHour').innerHTML=Array.from({length:24},(_,h)=>`<option value="${String(h).padStart(2,'0')}">${String(h).padStart(2,'0')}:00</option>`).join('');
 function setBase(i){H=Math.max(0,Math.min(F.hours.length-1,i));const t=F.hours[H];$('baseDate').value=t.slice(0,10);$('baseHour').value=t.slice(11,13);render()}
@@ -264,8 +273,8 @@ function render(){if(!F)return;const t=now(),code=F.lights[H],col=LCOL[code];
   // 資料來源
   const s=F.source;
   $('sources').innerHTML=`<table><thead><tr><th>來源</th><th>說明</th></tr></thead><tbody>
-    <tr><td class="nw">本次匯入檔案</td><td><b>${esc(s.name)}</b><br><span class="meta">批號 ${esc(s.batch_id||'')} · ${esc(s.entry||'')} · 場域判斷:${esc(s.basis||'')} · 資料期間 ${esc(s.period||'')}</span></td></tr>
-    <tr><td class="nw">外部資料</td><td>${F.external.length?F.external.map(x=>esc(x.name)).join('、'):'<span class="muted">本次分析未使用外部資料</span>'}</td></tr></tbody></table>`}
+    <tr><td class="nw">本次資料檔案</td><td><b>${esc(s.name)}</b><br><span class="meta">${s.batch_id?`批號 ${esc(s.batch_id)} · `:''}${esc(s.entry||'')} · 場域判斷:${esc(s.basis||'')} · 資料期間 ${esc(s.period||'')}</span></td></tr>
+    <tr><td class="nw">外部資料</td><td>${F.external.length?F.external.map(x=>esc(x.name)).join('、'):`<span class="muted">${esc(F.external_reason||'回放期間無已保存的外部資料')}</span>`}</td></tr></tbody></table>`}
 
 function decItem(d){const v=d.verification||{};
   return `<details class="item"><summary>${esc(d.time)} · ${esc(d.lid)} · 風險 ${esc(d.risk)} · ${esc(d.status)}${d.voided?' · 已作廢':''}</summary>
@@ -308,14 +317,110 @@ $('exBtn').onclick=()=>{if(!F){alert('請先選擇檔案');return}const t=now(),
   if(sel.includes('alerts'))dl(`${base}_alerts.csv`,csv([['事件編號','類型','原因','首次觸發','狀態(基準時間)'],...F.alerts.filter(a=>a.first_time.slice(0,16)<=t).map(a=>[a.event_id,a.type,a.reason,a.first_time,alStatusAt(a,t)])]),'text/csv;charset=utf-8');
   if(sel.includes('decisions'))dl(`${base}_decisions.csv`,csv([['決策編號','時間','動作庫編號','何時做','執行模式','風險','當時燈號','狀態','通知全文'],...F.decisions.filter(d=>d.time<=t).map(d=>[d.id,d.time,d.lid,d.when,d.mode,d.risk,d.light,d.status,d.text])]),'text/csv;charset=utf-8');
   if(sel.includes('tasks'))dl(`${base}_tasks.csv`,csv([['任務編號','開啟時間','類型','優先級','現象','派給','狀態'],...F.tasks.filter(x=>x.opened<=t).map(x=>[x.id,x.opened,x.type,x.priority,x.phen,x.role,x.status_label||x.status])]),'text/csv;charset=utf-8');
-  if(sel.includes('json'))dl(`${base}_records.json`,JSON.stringify({file:F.file,site:F.site,base_time:t,spec_version:P.spec_version,
+  if(sel.includes('json'))dl(`${base}_records.json`,JSON.stringify({file:F.file,site:F.site,base_time:t,spec_version:P.spec_version,mode:P.mode,
     alerts:F.alerts.filter(a=>a.first_time.slice(0,16)<=t),decisions:F.decisions.filter(d=>d.time<=t),notes:F.notes.filter(n=>n.time<=t),tasks:F.tasks.filter(x=>x.opened<=t)},null,1),'application/json')};
 
 // ---- 主題 ----
 try{const th=localStorage.getItem('preview_theme');if(th)document.documentElement.dataset.theme=th}catch(e){}
 $('theme').onclick=()=>{const cur=document.documentElement.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');const n=cur==='dark'?'light':'dark';document.documentElement.dataset.theme=n;try{localStorage.setItem('preview_theme',n)}catch(e){}};
 
-if(P.files.length){$('fileSel').value='0';pick(0)}
+function display(payload) {
+  P=payload;
+  const replay=P===REPLAY;
+  $('resultMode').textContent=replay?'歷史回放（內嵌資料）':'後端分析（歷史資料）';
+  $('showReplay').hidden=replay;
+  const generated=P.generated_at||'';
+  const stamp=replay?generated.replace('T',' ').slice(0,16):new Date(generated).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'});
+  $('genInfo').textContent=`分析產出 ${stamp} · 規格 ${P.spec_version||''}`;
+  $('fileInput').value='';
+  $('fileNotice').hidden=true;
+  $('fileSel').innerHTML=P.files.map((f,i)=>`<option value="${i}">${esc(f.file)}(${esc(f.site_name)})</option>`).join('');
+  if(P.files.length) pick(0);
+}
+
+const rawBase=document.querySelector('meta[name="agent-api-base"]').content.trim();
+let apiBase='';
+try {
+  const url=new URL(rawBase);
+  if(url.protocol==='https:' && !url.username && !url.password &&
+     url.pathname==='/' && !url.search && !url.hash) apiBase=url.origin;
+} catch {}
+const apiMode='public_demo_replay';
+let catalog=[];
+async function getJSON(path, timeout) {
+  const res=await fetch(apiBase+path, {mode:'cors', credentials:'omit', cache:'no-store',
+                                     signal:AbortSignal.timeout(timeout)});
+  if(!res.ok || !res.headers.get('content-type')?.includes('application/json')) {
+    throw new Error('API unavailable');
+  }
+  return res.json();
+}
+function connection(state, message='') {
+  $('connection').textContent=state;
+  $('apiMessage').textContent=message;
+}
+function enableAnalysis(enabled) {
+  $('apiSite').disabled=!enabled;
+  $('runAnalysis').disabled=!enabled;
+}
+async function connect() {
+  enableAnalysis(false);
+  $('reconnect').hidden=true;
+  connection('後端啟動中','正在確認 API，首次啟動可能需要約一分鐘。');
+  const deadline=Date.now()+95000;
+  while(Date.now()<deadline) {
+    try {
+      const data=await getJSON('/health',Math.min(15000,deadline-Date.now()));
+      if(data.status!=='ok' || data.mode!==apiMode || data.spec_version!==REPLAY.spec_version ||
+         !Array.isArray(data.sites) || !data.sites.every(s=>typeof s.id==='string' && typeof s.name==='string')) {
+        throw new Error('Unexpected health response');
+      }
+      catalog=data.sites;
+      $('apiSite').innerHTML=catalog.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+      enableAnalysis(catalog.length>0);
+      connection('已連結後端',catalog.length?'':'尚無核准公開的分析場域。');
+      return;
+    } catch {
+      const remaining=deadline-Date.now();
+      if(remaining>0) await new Promise(resolve=>setTimeout(resolve,Math.min(4000,remaining)));
+    }
+  }
+  connection('未連結後端','API 無法回應，目前可使用歷史回放。');
+  $('reconnect').hidden=false;
+}
+
+$('runAnalysis').onclick=async()=>{
+  const site=$('apiSite').value;
+  if(!catalog.some(s=>s.id===site)) return;
+  enableAnalysis(false);
+  $('apiMessage').textContent='正在取得後端對歷史資料的分析。';
+  try {
+    const data=await getJSON('/api/analysis/'+encodeURIComponent(site),120000);
+    const f=data.files?.[0];
+    if(data.mode!==apiMode || data.spec_version!==REPLAY.spec_version ||
+       data.files?.length!==1 || f?.site!==site || !f.hours?.length) throw new Error('Unexpected analysis');
+    display(data);
+    connection('已連結後端');
+    enableAnalysis(true);
+  } catch {
+    display(REPLAY);
+    try {
+      const health=await getJSON('/health',5000);
+      if(health.status!=='ok' || health.mode!==apiMode || health.spec_version!==REPLAY.spec_version)
+        throw new Error('Unexpected health response');
+      connection('已連結後端','分析暫時無法取得，已返回歷史回放。');
+      enableAnalysis(true);
+    } catch {
+      connection('未連結後端','分析服務無法回應，已返回歷史回放。');
+      $('reconnect').hidden=false;
+    }
+  }
+};
+$('showReplay').onclick=()=>display(REPLAY);
+$('reconnect').onclick=connect;
+display(REPLAY);
+if(apiBase) connect();
+else connection('未連結後端',rawBase?'API 網址須為 HTTPS 服務來源。':'尚未設定 API 網址。');
 </script>
 </body>
 </html>
