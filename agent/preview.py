@@ -1,34 +1,14 @@
-"""前端畫面示範:匯入檔案、基準時間、分析結果(依「前端操作流程與結果呈現」需求)。
-
-內嵌回放資料供離線使用。設定公開 API 時可另外向 Python 後端查詢核准的歷史 CSV 分析。
-
-用法:先執行 replay,再執行 python -m agent preview [--out docs/index.html]
-"""
+"""產生匯入分析與正式資料回放共用的前端。"""
 from __future__ import annotations
 
 from html import escape
-import json
 import os
-import re
 
+from . import SPEC_VERSION
 from .engine import OUT_DIR
 from .report_export import REPORT_EXPORT_JS
 
-REPLAY_HTML = os.path.join(OUT_DIR, "replay", "dashboard.html")
 DEFAULT_OUT = os.path.join(OUT_DIR, "preview", "index.html")
-
-
-def load_replay_payload(path=REPLAY_HTML):
-    with open(path, encoding="utf-8") as fh:
-        html = fh.read()
-    m = re.search(r'<script id="data" type="application/json">(.*?)</script>', html, re.S)
-    if not m:
-        raise ValueError(f"{path} 內沒有儀表板資料")
-    return json.loads(m.group(1).replace("<\\/", "</"))
-
-
-def _hour(ts):
-    return (ts or "")[:16]
 
 
 def build_preview_payload(D):
@@ -83,11 +63,12 @@ def build_preview_payload(D):
             "paused": D.get("paused"), "files": files}
 
 
-def write_preview(payload, path=DEFAULT_OUT, api_base=""):
+def write_preview(path=DEFAULT_OUT, api_base=""):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    data = json.dumps(payload, ensure_ascii=False, default=str).replace("</", "<\\/")
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write(TEMPLATE.replace("__REPORT_EXPORT__", REPORT_EXPORT_JS).replace("__API_BASE__", escape(api_base, quote=True)).replace("__DATA__", data))
+        fh.write(TEMPLATE.replace("__REPORT_EXPORT__", REPORT_EXPORT_JS)
+                 .replace("__API_BASE__", escape(api_base, quote=True))
+                 .replace("__SPEC_VERSION__", SPEC_VERSION))
     return path
 
 
@@ -168,16 +149,7 @@ td.nw{white-space:nowrap}
     <h2>選擇功能</h2>
     <h3 class="mode-heading"><button id="historyMode" type="button" aria-expanded="false" aria-controls="historyPanel">歷史回放</button></h3>
     <div class="mode-panel" id="historyPanel" role="region" aria-labelledby="historyMode" hidden>
-      <div class="row">
-        <label for="fileSel">回放資料</label>
-        <select id="fileSel"></select>
-        <button id="showReplay" type="button" hidden>返回歷史回放</button>
-      </div>
-      <div class="row" style="margin-top:10px">
-        <label for="apiSite">後端核准場域</label>
-        <select id="apiSite" disabled></select>
-        <button id="runAnalysis" type="button" disabled>取得後端分析</button>
-      </div>
+      <p id="historyAvailability" role="status">正在確認正式時序儲存。</p>
       <div id="archivePanel" hidden>
         <form id="archiveLogin" class="row">
           <label for="archiveCode">正式資料存取碼</label>
@@ -191,7 +163,7 @@ td.nw{white-space:nowrap}
         </div>
         <span id="archiveMessage" role="status"></span>
       </div>
-      <form class="row" id="replayRange" style="margin-top:10px">
+      <form class="row" id="replayRange" hidden style="margin-top:10px">
         <label for="replayFrom">回放起日</label><input id="replayFrom" type="date" required>
         <label for="replayUntil">回放迄日</label><input id="replayUntil" type="date" required>
         <button type="submit">套用期間</button>
@@ -306,10 +278,9 @@ td.nw{white-space:nowrap}
     <div class="row"><button type="submit" class="primary">送出</button><button type="button" id="closeTrial">關閉</button></div>
   </form>
 </dialog>
-<script id="data" type="application/json">__DATA__</script>
 <script>
-const REPLAY=JSON.parse(document.getElementById('data').textContent);
-let P=REPLAY;
+const specVersion='__SPEC_VERSION__';
+let P={};
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 // 燈號名稱與代碼由後端回傳;此處只把名稱對到顯示顏色,不在兩套燈號之間互相推定
@@ -320,17 +291,17 @@ let F=null,H=0;
 
 // ---- 匯入與基準時間 ----
 
-$('fileSel').onchange=()=>pick(+$('fileSel').value);
 $('baseHour').innerHTML=Array.from({length:24},(_,h)=>`<option value="${String(h).padStart(2,'0')}">${String(h).padStart(2,'0')}:00</option>`).join('');
 function setBase(i){H=Math.max(0,Math.min(F.hours.length-1,i));const t=F.hours[H];$('baseDate').value=t.slice(0,10);$('baseHour').value=t.slice(11,13);render()}
 function fromInputs(){if(!F)return;const d=$('baseDate').value,h=$('baseHour').value;if(!d)return;let key=`${d} ${h}:00`;
   if(key<F.hours[0])key=F.hours[0];if(key>F.hours[F.hours.length-1])key=F.hours[F.hours.length-1];
   let i=F.hours.indexOf(key);if(i<0){i=F.hours.findIndex(x=>x>key);if(i<0)i=F.hours.length-1}setBase(i)}
 $('baseDate').onchange=fromInputs;$('baseHour').onchange=fromInputs;$('toLatest').onclick=()=>F&&setBase(F.hours.length-1);
-function pick(i){
-  F=P.files[i];
+function pick(){
+  F=P.files[0];
   $('replayRangeStatus').textContent='';
   if(activeMode==='history') {
+    $('replayRange').hidden=false;
     const first=F.hours[0].slice(0,10),last=F.hours.at(-1).slice(0,10);
     for(const id of ['replayFrom','replayUntil']) {
       $(id).min=first;
@@ -344,7 +315,7 @@ function pick(i){
 
 $('replayRange').onsubmit=event=>{
   event.preventDefault();
-  const source=P.files[Number($('fileSel').value)];
+  const source=P.files?.[0];
   if(activeMode!=='history' || !source) return;
   const from=$('replayFrom').value,until=$('replayUntil').value;
   const first=source.hours.findIndex(hour=>hour.slice(0,10)>=from);
@@ -558,14 +529,10 @@ $('theme').onclick=()=>{const cur=document.documentElement.dataset.theme||(match
 
 function display(payload) {
   P=payload;
-  const replay=P===REPLAY;
-  $('resultMode').textContent=replay?'歷史回放（內嵌資料）':P.mode===inviteMode?'上傳分析（歷史資料）':P.mode===archiveMode?'正式時序資料回放':'後端分析（歷史資料）';
-  $('showReplay').hidden=replay;
-  const generated=P.generated_at||'';
-  const stamp=replay?generated.replace('T',' ').slice(0,16):new Date(generated).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'});
+  $('resultMode').textContent=P.mode===archiveMode?'正式時序資料回放':'上傳分析（歷史資料）';
+  const stamp=new Date(P.generated_at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'});
   $('genInfo').textContent=`分析產出 ${stamp} · 規格 ${P.spec_version||''}`;
-  $('fileSel').innerHTML=P.files.map((f,i)=>`<option value="${i}">${esc(f.file)}(${esc(f.site_name)})</option>`).join('');
-  if(P.files.length) pick(0);
+  if(P.files.length) pick();
 }
 
 const rawBase=document.querySelector('meta[name="agent-api-base"]').content.trim();
@@ -575,7 +542,6 @@ try {
   if(url.protocol==='https:' && !url.username && !url.password &&
      url.pathname==='/' && !url.search && !url.hash) apiBase=url.origin;
 } catch {}
-const apiMode='public_demo_replay';
 const inviteMode='invited_upload_replay';
 const archiveMode='archived_replay';
 let archiveCredential='';
@@ -779,14 +745,13 @@ function lockUpload() {
   $('inviteFile').value='';
   $('uploadAnalysis').hidden=true;
   $('verifyInvite').hidden=!inviteMaxBytes;
-  if(activeMode==='upload') {
-    if(P.mode===inviteMode) display(REPLAY);
-    clearResult();
-  }
+  if(activeMode==='upload') clearResult();
 }
 function clearResult() {
   F=null;
-  $('resultMode').textContent='等待匯入資料';
+  P={};
+  $('replayRange').hidden=true;
+  $('resultMode').textContent=activeMode==='history'?'等待選擇回放資料':'等待匯入資料';
   $('genInfo').textContent='';
   $('fileMeta').textContent='';
   $('baseControls').disabled=true;
@@ -795,7 +760,10 @@ function clearResult() {
   $('baseDate').removeAttribute('max');
   $('baseHour').value='';
   $('analysisResults').hidden=true;
-  $('rangeInfo').textContent='匯入成功後可選擇日期與小時。';
+  $('rangeInfo').textContent=activeMode==='history'?'讀取已匯入的有效資料後可選擇時間。':'匯入成功後可選擇日期與小時。';
+  for(const id of ['alerts','status','trends','decisions','pendingReports','selfchecks','pausedFunctions','tasks','tasksEmpty','sources']) {
+    $(id).textContent='';
+  }
 }
 function setMode(mode) {
   if(activeMode===mode) return;
@@ -808,8 +776,8 @@ function setMode(mode) {
   $('uploadMode').setAttribute('aria-expanded',String(!history));
   $('inviteMessage').textContent='';
   clearArchiveSelection();
-  if(history || P.mode===archiveMode) display(REPLAY);
   lockUpload();
+  if(history) clearResult();
 }
 $('historyMode').onclick=()=>setMode('history');
 $('uploadMode').onclick=()=>setMode('upload');
@@ -850,7 +818,7 @@ $('runArchive').onclick=async()=>{
   try {
     const result=await inviteRequest('/api/archive/replay',archiveCredential,JSON.stringify({id}));
     if(revision!==modeRevision) return;
-    if(result.mode!==archiveMode || result.spec_version!==REPLAY.spec_version || !result.files?.[0]?.hours?.length)
+    if(result.mode!==archiveMode || result.spec_version!==specVersion || !result.files?.[0]?.hours?.length)
       throw new Error('正式時序資料回放格式不正確。');
     display(result);
     $('archiveMessage').textContent='已載入，可設定回放起訖日期。';
@@ -948,7 +916,7 @@ $('uploadAnalysis').onsubmit=async event=>{
     const body=JSON.stringify(request);
     const result=await inviteRequest('/api/invite/analysis',code,body);
     if(revision!==modeRevision || inviteCredential!==code) return;
-    if(result.mode!==inviteMode || result.spec_version!==REPLAY.spec_version ||
+    if(result.mode!==inviteMode || result.spec_version!==specVersion ||
        result.files?.length!==1 || !result.files[0]?.hours?.length) throw new Error('分析回應格式不正確。');
     resetTrialForm();
     $('samplingDialog').close();
@@ -971,7 +939,6 @@ $('endInvite').onclick=()=>{
   lockUpload();
   $('inviteMessage').textContent='已結束上傳。';
 };
-let catalog=[];
 async function getJSON(path, timeout) {
   const res=await fetch(apiBase+path, {mode:'cors', credentials:'omit', cache:'no-store',
                                      signal:AbortSignal.timeout(timeout)});
@@ -984,30 +951,26 @@ function connection(state, message='') {
   $('connection').textContent=state;
   $('apiMessage').textContent=message;
 }
-function enableAnalysis(enabled) {
-  $('apiSite').disabled=!enabled;
-  $('runAnalysis').disabled=!enabled;
+function configureArchive(enabled,message='後端尚未設定正式時序儲存。') {
+  $('archivePanel').hidden=!enabled;
+  $('archiveSaveOption').hidden=!enabled;
+  $('historyAvailability').hidden=enabled;
+  $('historyAvailability').textContent=message;
 }
+
 async function connect() {
-  enableAnalysis(false);
   $('reconnect').hidden=true;
   inviteAvailability('正在確認匯入服務。');
+  configureArchive(false,'正在確認正式時序儲存。');
   connection('後端啟動中','正在確認 API，首次啟動可能需要約一分鐘。');
   const deadline=Date.now()+95000;
   while(Date.now()<deadline) {
     try {
       const data=await getJSON('/health',Math.min(15000,deadline-Date.now()));
-      if(data.status!=='ok' || data.mode!==apiMode || data.spec_version!==REPLAY.spec_version ||
-         !Array.isArray(data.sites) || !data.sites.every(s=>typeof s.id==='string' && typeof s.name==='string')) {
-        throw new Error('Unexpected health response');
-      }
+      if(data.status!=='ok' || data.spec_version!==specVersion) throw new Error('Unexpected health response');
       configureInvite(data.invite_upload);
-      $('archivePanel').hidden=data.private_archive!==true;
-      $('archiveSaveOption').hidden=data.private_archive!==true;
-      catalog=data.sites;
-      $('apiSite').innerHTML=catalog.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
-      enableAnalysis(catalog.length>0);
-      connection('已連結後端',catalog.length?'':'尚無核准公開的分析場域。');
+      configureArchive(data.private_archive===true);
+      connection('已連結後端');
       return;
     } catch {
       const remaining=deadline-Date.now();
@@ -1015,44 +978,16 @@ async function connect() {
     }
   }
   inviteAvailability('無法連到匯入服務，請重新連線。');
-  connection('未連結後端','API 無法回應，目前可使用歷史回放。');
+  configureArchive(false,'無法連到正式時序儲存，請重新連線。');
+  connection('未連結後端','無法讀取或匯入資料。');
   $('reconnect').hidden=false;
 }
 
-$('runAnalysis').onclick=async()=>{
-  if(activeMode!=='history') return;
-  const revision=modeRevision;
-  const site=$('apiSite').value;
-  if(!catalog.some(s=>s.id===site)) return;
-  enableAnalysis(false);
-  $('apiMessage').textContent='正在取得後端對歷史資料的分析。';
-  try {
-    const data=await getJSON('/api/analysis/'+encodeURIComponent(site),120000);
-    const f=data.files?.[0];
-    if(data.mode!==apiMode || data.spec_version!==REPLAY.spec_version ||
-       data.files?.length!==1 || f?.site!==site || !f.hours?.length) throw new Error('Unexpected analysis');
-    if(revision===modeRevision) display(data);
-    connection('已連結後端');
-    enableAnalysis(true);
-  } catch {
-    if(revision===modeRevision) display(REPLAY);
-    try {
-      const health=await getJSON('/health',5000);
-      if(health.status!=='ok' || health.mode!==apiMode || health.spec_version!==REPLAY.spec_version)
-        throw new Error('Unexpected health response');
-      connection('已連結後端','分析暫時無法取得，已返回歷史回放。');
-      enableAnalysis(true);
-    } catch {
-      connection('未連結後端','分析服務無法回應，已返回歷史回放。');
-      $('reconnect').hidden=false;
-    }
-  }
-};
-$('showReplay').onclick=()=>display(REPLAY);
 $('reconnect').onclick=connect;
 if(apiBase) connect();
 else {
   inviteAvailability('尚無可用的匯入服務網址。');
+  configureArchive(false,'尚未設定正式時序儲存的服務網址。');
   connection('未連結後端',rawBase?'API 網址須為 HTTPS 服務來源。':'尚未設定 API 網址。');
 }
 </script>

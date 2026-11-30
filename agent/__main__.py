@@ -3,14 +3,14 @@
   python -m agent setup [--answers 檔案] [--defaults] [--by 確認者]
   python -m agent replay [--demo-confirm] [--sites fishpond,river] [--from 2026-06-20 --to 2026-07-02]
   python -m agent serve [--port 8765] [--as-of 2026-08-24T09:00]   本地儀表板(10.6 十塊,只在本機)
-  python -m agent serve-public                                 公開唯讀歷史資料分析示範
+  python -m agent serve-public                                 邀請碼匯入分析與正式資料回放
   python -m agent import 檔案 [--site yucheng1] [--preview]          匯入(3.8.2);未填 --site 時依 3.8.3 自動判斷
   python -m agent reassign 資料來源編號 場域代碼                      更正場域(3.8.4)
   python -m agent sources                    列出資料來源(10.6 第 10 塊)
   python -m agent withdraw 上傳編號 / replace 上傳編號 新檔           批次撤回與替換(3.8.7)
   python -m agent sync                       資料庫唯讀同步(3.8.1;需 db_type 與環境變數 AGENT_DB_DSN)
   python -m agent tools                      列出實作用到的模型與工具(來源與國別)
-  python -m agent preview [--out 路徑] [--api-base URL]       前端儀表板(內嵌歷史回放，可設定公開分析 API)
+  python -m agent preview [--out 路徑] [--api-base URL]       前端儀表板(匯入分析與正式資料回放)
 """
 from __future__ import annotations
 
@@ -376,9 +376,9 @@ def main(argv=None):
         from .public_demo import serve
         return serve()
     if args.cmd == "preview":
-        from .preview import DEFAULT_OUT, build_preview_payload, load_replay_payload, write_preview
-        path = write_preview(build_preview_payload(load_replay_payload()), args.out or DEFAULT_OUT, api_base=args.api_base)
-        print(f"畫面示範:{path}(資料取自 output/replay/dashboard.html,請先執行 replay)")
+        from .preview import DEFAULT_OUT, write_preview
+        path = write_preview(args.out or DEFAULT_OUT, api_base=args.api_base)
+        print(f"儀表板已產生：{path}")
         return 0
     if args.cmd == "setup":
         cmd_setup(args)
