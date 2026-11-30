@@ -111,10 +111,11 @@ section h2 small{color:var(--muted);font-weight:normal;font-size:12px}
 button,select,input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:5px 9px}
 button{cursor:pointer}button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .row[hidden]{display:none}
+#analysisResults:not([hidden]){display:flex;flex-direction:column;gap:14px}
+#baseControls{padding:0;border:0;margin:8px 0;min-width:0}
+#baseControls:disabled{opacity:.62}
 .row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
-.drop{border:2px dashed var(--line);border-radius:10px;padding:14px;text-align:center}
 .filemeta{margin-top:10px;font-size:13px}
-.notice{margin-top:8px;font-size:12px;color:var(--bad)}
 #alertBox{border-width:3px}
 .alert-item{border-left:3px solid var(--line);padding:4px 10px;margin:6px 0}
 .dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;vertical-align:-1px}
@@ -148,37 +149,33 @@ td.nw{white-space:nowrap}
 </header>
 <main>
   <section>
-    <h2>選擇分析資料</h2>
-    <div class="row" style="margin-bottom:10px">
+    <h2>選擇功能</h2>
+    <div class="row" role="group" aria-label="分析功能">
+      <button id="historyMode" type="button" class="primary" aria-pressed="true">歷史回放</button>
+      <button id="uploadMode" type="button" aria-pressed="false">匯入資料</button>
+      <button id="reconnect" type="button" hidden>重新連線</button>
+      <span id="apiMessage" class="muted small" role="status"></span>
+    </div>
+  </section>
+
+  <section id="historyPanel">
+    <h2>歷史回放</h2>
+    <div class="row">
+      <label for="fileSel">回放資料</label>
+      <select id="fileSel"></select>
+      <button id="showReplay" type="button" hidden>返回歷史回放</button>
+    </div>
+    <div class="row" style="margin-top:10px">
       <label for="apiSite">後端核准場域</label>
       <select id="apiSite" disabled></select>
       <button id="runAnalysis" type="button" disabled>取得後端分析</button>
-      <button id="reconnect" type="button" hidden>重新連線</button>
-      <button id="showReplay" type="button" hidden>返回歷史回放</button>
-      <span id="apiMessage" class="muted small" role="status"></span>
-    </div>
-    <div class="drop">
-      <div class="row" style="justify-content:center">
-        <label class="small" for="fileInput">以檔名查找既有資料（唯讀）</label>
-        <input type="file" id="fileInput" accept=".csv,.txt">
-        <span class="muted small">或</span>
-        <select id="fileSel" aria-label="已分析的檔案"></select>
-      </div>
-      <div class="notice" id="fileNotice" hidden></div>
-    </div>
-    <div class="filemeta" id="fileMeta"></div>
-    <div class="row" style="margin-top:12px">
-      <b>分析基準時間</b>
-      <input type="date" id="baseDate" aria-label="基準日期">
-      <select id="baseHour" aria-label="基準小時"></select>
-      <button type="button" id="toLatest">回到檔案最後時間</button>
-      <span class="muted small" id="rangeInfo"></span>
     </div>
   </section>
 
   <section id="invitePanel" hidden>
     <h2>邀請碼上傳分析</h2>
-    <form id="verifyInvite" class="row">
+    <p id="inviteAvailability" role="status">正在確認匯入服務。</p>
+    <form id="verifyInvite" class="row" hidden>
       <label for="inviteCode">邀請碼</label>
       <input id="inviteCode" type="password" minlength="32" maxlength="128" autocomplete="off" required>
       <button type="submit">驗證邀請碼</button>
@@ -197,6 +194,20 @@ td.nw{white-space:nowrap}
     <p id="inviteMessage" role="status" aria-live="polite"></p>
   </section>
 
+  <section>
+    <h2>分析基準時間</h2>
+    <div class="filemeta" id="fileMeta"></div>
+    <fieldset id="baseControls" class="row" aria-label="分析基準時間" disabled>
+      <label for="baseDate">日期</label>
+      <input type="date" id="baseDate">
+      <label for="baseHour">小時</label>
+      <select id="baseHour"></select>
+      <button type="button" id="toLatest">回到檔案最後時間</button>
+    </fieldset>
+    <div class="muted small" id="rangeInfo"></div>
+  </section>
+
+  <div id="analysisResults">
   <section id="alertBox"><h2>預警<small id="alertSub"></small></h2><div id="alerts"></div></section>
   <section><h2>目前狀況<small>基準時間當下</small></h2><div id="status"></div></section>
   <section><h2>趨勢<small>截至基準時間</small></h2>
@@ -215,6 +226,7 @@ td.nw{white-space:nowrap}
     </div>
     <div class="row" style="margin-top:10px"><button class="primary" type="button" id="exBtn">下載所選內容</button><span class="muted small">CSV 為 UTF-8(含 BOM),可直接用 Excel 開啟。</span></div>
   </section>
+  </div>
 </main>
 <script id="data" type="application/json">__DATA__</script>
 <script>
@@ -230,18 +242,17 @@ let F=null,H=0;
 
 // ---- 匯入與基準時間 ----
 
-$('fileInput').onchange=e=>{const f=e.target.files[0];if(!f)return;
-  const i=P.files.findIndex(x=>x.file===f.name);
-  if(i>=0){$('fileNotice').hidden=true;$('fileSel').value=i;pick(i)}
-  else{$('fileNotice').hidden=false;$('fileNotice').textContent=`「${f.name}」尚未由後端分析。請使用選單查找既有資料。`}};
-$('fileSel').onchange=()=>{$('fileNotice').hidden=true;if($('fileSel').value!=='')pick(+$('fileSel').value)};
+$('fileSel').onchange=()=>pick(+$('fileSel').value);
 $('baseHour').innerHTML=Array.from({length:24},(_,h)=>`<option value="${String(h).padStart(2,'0')}">${String(h).padStart(2,'0')}:00</option>`).join('');
 function setBase(i){H=Math.max(0,Math.min(F.hours.length-1,i));const t=F.hours[H];$('baseDate').value=t.slice(0,10);$('baseHour').value=t.slice(11,13);render()}
 function fromInputs(){if(!F)return;const d=$('baseDate').value,h=$('baseHour').value;if(!d)return;let key=`${d} ${h}:00`;
   if(key<F.hours[0])key=F.hours[0];if(key>F.hours[F.hours.length-1])key=F.hours[F.hours.length-1];
   let i=F.hours.indexOf(key);if(i<0){i=F.hours.findIndex(x=>x>key);if(i<0)i=F.hours.length-1}setBase(i)}
 $('baseDate').onchange=fromInputs;$('baseHour').onchange=fromInputs;$('toLatest').onclick=()=>F&&setBase(F.hours.length-1);
-function pick(i){F=P.files[i];const a=F.hours[0],b=F.hours[F.hours.length-1];
+function pick(i){F=P.files[i];
+  $('baseControls').disabled=false;
+  $('analysisResults').hidden=false;
+  const a=F.hours[0],b=F.hours[F.hours.length-1];
   $('baseDate').min=a.slice(0,10);$('baseDate').max=b.slice(0,10);
   $('rangeInfo').textContent=`可選範圍 ${a} 至 ${b}`;
   const s=F.source.summary||{};
@@ -354,8 +365,6 @@ function display(payload) {
   const generated=P.generated_at||'';
   const stamp=replay?generated.replace('T',' ').slice(0,16):new Date(generated).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'});
   $('genInfo').textContent=`分析產出 ${stamp} · 規格 ${P.spec_version||''}`;
-  $('fileInput').value='';
-  $('fileNotice').hidden=true;
   $('fileSel').innerHTML=P.files.map((f,i)=>`<option value="${i}">${esc(f.file)}(${esc(f.site_name)})</option>`).join('');
   if(P.files.length) pick(0);
 }
@@ -369,6 +378,8 @@ try {
 } catch {}
 const apiMode='public_demo_replay';
 const inviteMode='invited_upload_replay';
+let activeMode='history';
+let modeRevision=0;
 let inviteCredential='';
 let inviteMaxBytes=0;
 
@@ -380,28 +391,69 @@ async function inviteRequest(path, code, body) {
   if(!res.headers.get('content-type')?.includes('application/json')) throw new Error('服務無法回應，請稍後重試。');
   const result=await res.json();
   if(!res.ok) {
-    if(res.status===401) lockUpload();
-    throw new Error(result.error||'服務無法回應，請稍後重試。');
+    const error=new Error(result.error||'服務無法回應，請稍後重試。');
+    error.status=res.status;
+    throw error;
   }
   return result;
 }
 function lockUpload() {
   inviteCredential='';
+  $('inviteCode').value='';
   $('inviteFile').value='';
   $('uploadAnalysis').hidden=true;
-  $('verifyInvite').hidden=false;
-  if(P.mode===inviteMode) display(REPLAY);
+  $('verifyInvite').hidden=!inviteMaxBytes;
+  if(activeMode==='upload') {
+    if(P.mode===inviteMode) display(REPLAY);
+    clearResult();
+  }
+}
+function clearResult() {
+  F=null;
+  $('resultMode').textContent='等待匯入資料';
+  $('genInfo').textContent='';
+  $('fileMeta').textContent='';
+  $('baseControls').disabled=true;
+  $('baseDate').value='';
+  $('baseDate').removeAttribute('min');
+  $('baseDate').removeAttribute('max');
+  $('baseHour').value='';
+  $('analysisResults').hidden=true;
+  $('rangeInfo').textContent='匯入成功後可選擇日期與小時。';
+}
+function setMode(mode) {
+  if(activeMode===mode) return;
+  activeMode=mode;
+  modeRevision++;
+  const history=mode==='history';
+  $('historyPanel').hidden=!history;
+  $('invitePanel').hidden=history;
+  $('historyMode').setAttribute('aria-pressed',String(history));
+  $('uploadMode').setAttribute('aria-pressed',String(!history));
+  $('historyMode').classList.toggle('primary',history);
+  $('uploadMode').classList.toggle('primary',!history);
+  $('inviteMessage').textContent='';
+  lockUpload();
+  if(history) display(REPLAY);
+}
+$('historyMode').onclick=()=>setMode('history');
+$('uploadMode').onclick=()=>setMode('upload');
+
+function inviteAvailability(message) {
+  $('inviteAvailability').textContent=message;
+  $('inviteAvailability').hidden=!message;
 }
 function configureInvite(info) {
   const sites=info?.sites;
   const enabled=Number.isSafeInteger(info?.max_bytes) && info.max_bytes>0 &&
     Array.isArray(sites) && sites.every(s=>typeof s.id==='string' && typeof s.name==='string');
-  $('invitePanel').hidden=!enabled;
+  inviteMaxBytes=enabled?info.max_bytes:0;
+  inviteAvailability(enabled?'':'後端尚未啟用邀請碼匯入。');
   if(!enabled) {
     lockUpload();
     return;
   }
-  inviteMaxBytes=info.max_bytes;
+  $('verifyInvite').hidden=!!inviteCredential;
   $('inviteSite').innerHTML='<option value="">自動判定</option>'+
     sites.map(site=>`<option value="${esc(site.id)}">${esc(site.name)}</option>`).join('');
 }
@@ -416,6 +468,8 @@ function fileBase64(file) {
 $('verifyInvite').onsubmit=async event=>{
   event.preventDefault();
   const form=event.currentTarget;
+  if(activeMode!=='upload' || !inviteMaxBytes) return;
+  const revision=modeRevision;
   const code=$('inviteCode').value.trim();
   $('inviteCode').value='';
   if(!/^[A-Za-z0-9_-]{32,128}$/.test(code)) {
@@ -427,12 +481,15 @@ $('verifyInvite').onsubmit=async event=>{
   $('inviteMessage').textContent='正在驗證邀請碼。';
   try {
     const result=await inviteRequest('/api/invite/verify',code);
+    if(revision!==modeRevision) return;
     if(result.authorized!==true) throw new Error('邀請碼驗證失敗。');
     inviteCredential=code;
     form.hidden=true;
     $('uploadAnalysis').hidden=false;
     $('inviteMessage').textContent='邀請碼已驗證，請選擇檔案。';
   } catch(error) {
+    if(revision!==modeRevision) return;
+    if(error.status===401) lockUpload();
     $('inviteMessage').textContent=error.message;
   } finally {
     button.disabled=false;
@@ -442,7 +499,8 @@ $('uploadAnalysis').onsubmit=async event=>{
   event.preventDefault();
   const form=event.currentTarget;
   const file=$('inviteFile').files[0];
-  if(!inviteCredential || !file) return;
+  if(activeMode!=='upload' || !inviteCredential || !file) return;
+  const revision=modeRevision;
   if(!file.size || file.size>inviteMaxBytes || !/\.(csv|txt|tsv)$/i.test(file.name)) {
     $('inviteMessage').textContent='請選擇 2 MiB 以內的非空 CSV、TXT 或 TSV。';
     return;
@@ -453,22 +511,25 @@ $('uploadAnalysis').onsubmit=async event=>{
   $('inviteMessage').textContent='正在上傳並分析。';
   try {
     const data=await fileBase64(file);
-    if(inviteCredential!==code) return;
+    if(revision!==modeRevision || inviteCredential!==code) return;
     const body=JSON.stringify({filename:file.name, site:$('inviteSite').value||null, data});
     const result=await inviteRequest('/api/invite/analysis',code,body);
-    if(inviteCredential!==code) return;
+    if(revision!==modeRevision || inviteCredential!==code) return;
     if(result.mode!==inviteMode || result.spec_version!==REPLAY.spec_version ||
        result.files?.length!==1 || !result.files[0]?.hours?.length) throw new Error('分析回應格式不正確。');
     display(result);
     $('inviteFile').value='';
     $('inviteMessage').textContent='分析完成。可在下方查看結果。';
   } catch(error) {
+    if(revision!==modeRevision) return;
+    if(error.status===401) lockUpload();
     $('inviteMessage').textContent=error.message;
   } finally {
     button.disabled=false;
   }
 };
 $('endInvite').onclick=()=>{
+  modeRevision++;
   lockUpload();
   $('inviteMessage').textContent='已結束上傳。';
 };
@@ -492,6 +553,7 @@ function enableAnalysis(enabled) {
 async function connect() {
   enableAnalysis(false);
   $('reconnect').hidden=true;
+  inviteAvailability('正在確認匯入服務。');
   connection('後端啟動中','正在確認 API，首次啟動可能需要約一分鐘。');
   const deadline=Date.now()+95000;
   while(Date.now()<deadline) {
@@ -512,11 +574,14 @@ async function connect() {
       if(remaining>0) await new Promise(resolve=>setTimeout(resolve,Math.min(4000,remaining)));
     }
   }
+  inviteAvailability('無法連到匯入服務，請重新連線。');
   connection('未連結後端','API 無法回應，目前可使用歷史回放。');
   $('reconnect').hidden=false;
 }
 
 $('runAnalysis').onclick=async()=>{
+  if(activeMode!=='history') return;
+  const revision=modeRevision;
   const site=$('apiSite').value;
   if(!catalog.some(s=>s.id===site)) return;
   enableAnalysis(false);
@@ -526,11 +591,11 @@ $('runAnalysis').onclick=async()=>{
     const f=data.files?.[0];
     if(data.mode!==apiMode || data.spec_version!==REPLAY.spec_version ||
        data.files?.length!==1 || f?.site!==site || !f.hours?.length) throw new Error('Unexpected analysis');
-    display(data);
+    if(revision===modeRevision) display(data);
     connection('已連結後端');
     enableAnalysis(true);
   } catch {
-    display(REPLAY);
+    if(revision===modeRevision) display(REPLAY);
     try {
       const health=await getJSON('/health',5000);
       if(health.status!=='ok' || health.mode!==apiMode || health.spec_version!==REPLAY.spec_version)
@@ -547,7 +612,10 @@ $('showReplay').onclick=()=>display(REPLAY);
 $('reconnect').onclick=connect;
 display(REPLAY);
 if(apiBase) connect();
-else connection('未連結後端',rawBase?'API 網址須為 HTTPS 服務來源。':'尚未設定 API 網址。');
+else {
+  inviteAvailability('尚無可用的匯入服務網址。');
+  connection('未連結後端',rawBase?'API 網址須為 HTTPS 服務來源。':'尚未設定 API 網址。');
+}
 </script>
 </body>
 </html>
