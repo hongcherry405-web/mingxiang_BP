@@ -88,6 +88,7 @@ td.nw{white-space:nowrap}
           <button type="button" id="runArchive">讀取並回放</button>
         </div>
         <span id="archiveMessage" role="status"></span>
+        <button type="button" id="archiveGoUpload" hidden>前往匯入資料</button>
       </div>
       <form class="row" id="replayRange" hidden style="margin-top:10px">
         <label for="replayFrom">回放起日</label><input id="replayFrom" type="date" required>
@@ -121,6 +122,7 @@ td.nw{white-space:nowrap}
         </div>
       </form>
       <p id="inviteMessage" role="status" aria-live="polite"></p>
+      <button type="button" id="openSavedArchive" hidden>前往歷史回放</button>
     </div>
     <div class="row mode-status">
       <button id="reconnect" type="button" hidden>重新連線</button>
@@ -745,7 +747,20 @@ function resetTrialForm() {
   $('trialFields').textContent='';
   trialTarget=null;
 }
+function clearSavedArchiveLink() {
+  $('openSavedArchive').hidden=true;
+  $('openSavedArchive').onclick=null;
+}
+function offerSavedArchive(code, id) {
+  $('openSavedArchive').hidden=false;
+  $('openSavedArchive').onclick=()=>{
+    setMode('history');
+    $('historyMode').focus();
+    loadArchiveSources(code,id);
+  };
+}
 function lockUpload() {
+  clearSavedArchiveLink();
   resetTrialForm();
   $('samplingDialog').close();
   $('samplingForm').reset();
@@ -800,14 +815,22 @@ function clearArchiveSelection() {
   $('archiveCode').value='';
   $('archiveSource').textContent='';
   $('archivePicker').hidden=true;
+  $('archiveGoUpload').hidden=true;
   $('archiveMessage').textContent='';
 }
-$('archiveLogin').onsubmit=async event=>{
+$('archiveGoUpload').onclick=()=>{
+  setMode('upload');
+  $('uploadMode').focus();
+};
+$('archiveLogin').onsubmit=event=>{
   event.preventDefault();
-  const revision=modeRevision;
-  const code=$('archiveCode').value.trim();
+  loadArchiveSources($('archiveCode').value.trim());
+};
+async function loadArchiveSources(code, savedId) {
+  const revision=++modeRevision;
   clearArchiveSelection();
-  const button=event.currentTarget.querySelector('button');
+  clearResult();
+  const button=$('archiveLogin').querySelector('button');
   button.disabled=true;
   $('archiveMessage').textContent='正在讀取資料清單。';
   try {
@@ -816,13 +839,16 @@ $('archiveLogin').onsubmit=async event=>{
     archiveCredential=code;
     $('archiveSource').innerHTML=result.sources.map(item=>`<option value="${esc(item.id)}">${esc(item.filename)} · ${esc(item.site)} · ${esc(item.start)} 至 ${esc(item.end)}</option>`).join('');
     $('archivePicker').hidden=!result.sources.length;
-    $('archiveMessage').textContent=result.sources.length?'':'尚未保存任何有效資料。';
+    const empty=!result.sources.length;
+    $('archiveGoUpload').hidden=!empty;
+    $('archiveMessage').textContent=empty?'請先匯入並儲存資料。':'';
+    if(result.sources.some(item=>item.id===savedId)) $('archiveSource').value=savedId;
   } catch(error) {
     if(revision===modeRevision) $('archiveMessage').textContent=error.message;
   } finally {
     button.disabled=false;
   }
-};
+}
 $('runArchive').onclick=async()=>{
   const revision=modeRevision, id=$('archiveSource').value;
   if(activeMode!=='history' || !archiveCredential || !id) return;
@@ -917,6 +943,7 @@ $('uploadAnalysis').onsubmit=async event=>{
   const code=inviteCredential;
   const button=form.querySelector('button[type="submit"]');
   button.disabled=true;
+  clearSavedArchiveLink();
   $('inviteMessage').textContent='正在上傳並分析。';
   try {
     const data=await fileBase64(file);
@@ -937,7 +964,8 @@ $('uploadAnalysis').onsubmit=async event=>{
     samplingTask=null;
     display(result);
     $('inviteFile').value='';
-    $('inviteMessage').textContent=result.archive_id?'已保存到正式時序儲存。可切到歷史回放查詢。':
+    if(result.archive_id && request.archive_code) offerSavedArchive(request.archive_code,result.archive_id);
+    $('inviteMessage').textContent=result.archive_id?'已保存到正式時序儲存。':
       result.sampling_session?'分析完成。可試用工單回填及控制類決策回報。':'分析完成。可在下方查看結果。';
   } catch(error) {
     if(revision!==modeRevision) return;
