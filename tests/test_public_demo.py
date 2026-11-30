@@ -6,17 +6,16 @@ import unittest
 import secrets
 from pathlib import Path
 from threading import Thread
-from unittest.mock import patch
 
 from agent import SPEC_VERSION
 from agent.public_demo import (
-    ARCHIVE_LIST, ARCHIVE_MODE, ARCHIVE_REPLAY, INVITED_MODE, MODE, PAGES_ORIGIN, REPORT_PATH, SAMPLING_PATH, TASK_PATH, UPLOAD_LIMIT, UPLOAD_PATH, VERIFY_PATH, PublicDemoServer, analyze,
+    ARCHIVE_LIST, ARCHIVE_MODE, ARCHIVE_REPLAY, INVITED_MODE, MODE, PAGES_ORIGIN, REPORT_PATH, SAMPLING_PATH, TASK_PATH, UPLOAD_LIMIT, UPLOAD_PATH, VERIFY_PATH, PublicDemoServer,
 )
 
 
 class PublicDemoTest(unittest.TestCase):
-    def start_server(self, sites, code=None, archive=None):
-        server = PublicDemoServer(("127.0.0.1", 0), sites, code, archive)
+    def start_server(self, code=None, archive=None):
+        server = PublicDemoServer(("127.0.0.1", 0), code, archive)
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
@@ -34,10 +33,10 @@ class PublicDemoTest(unittest.TestCase):
             conn.close()
 
     def test_unapproved_data_and_all_writes_are_unavailable(self):
-        port = self.start_server(())
+        port = self.start_server()
         status, headers, health = self.request(port, "/health")
         self.assertEqual(status, 200)
-        self.assertEqual(health, {"status": "ok", "mode": MODE, "spec_version": SPEC_VERSION, "sites": []})
+        self.assertEqual(health, {"status": "ok", "mode": MODE, "spec_version": SPEC_VERSION})
         self.assertEqual(headers["Access-Control-Allow-Origin"], PAGES_ORIGIN)
         self.assertEqual(headers["Vary"], "Origin")
         _, headers, _ = self.request(port, "/health", origin=PAGES_ORIGIN + ".example.com")
@@ -53,32 +52,16 @@ class PublicDemoTest(unittest.TestCase):
             with self.subTest(method=method):
                 self.assertEqual(self.request(port, "/api/analysis/fishpond", method)[0], 405)
 
-    def test_get_runs_agent_and_caches_only_approved_historical_result(self):
-        port = self.start_server(("fishpond",))
-        _, _, health = self.request(port, "/health")
-        self.assertEqual([s["id"] for s in health["sites"]], ["fishpond"])
-        self.assertEqual(self.request(port, "/api/analysis/sheep")[0], 404)
-        with patch("agent.public_demo.analyze", wraps=analyze) as run:
-            status, headers, result = self.request(port, "/api/analysis/fishpond")
-            self.assertEqual(status, 200)
-            self.assertEqual(headers["Access-Control-Allow-Origin"], PAGES_ORIGIN)
-            self.assertEqual(result["mode"], MODE)
-            self.assertEqual(result["spec_version"], SPEC_VERSION)
-            file, = result["files"]
-            self.assertEqual(file["site"], "fishpond")
-            self.assertEqual(len(file["hours"]), 2878)
-            self.assertEqual(len(file["lights"]), len(file["hours"]))
-            self.assertTrue(file["decisions"])
-            self.assertNotIn("scada", file["decisions"][0])
-            self.assertNotIn("report", file["decisions"][0])
-            self.assertEqual(file["external"], [])
-            self.assertIn("回放期間無已保存的外部資料", file["external_reason"])
-            self.assertEqual(self.request(port, "/api/analysis/fishpond")[2], result)
-            run.assert_called_once_with("fishpond")
+    def test_pages_has_no_precomputed_replay_payload(self):
+        docs = Path(__file__).resolve().parents[1] / "docs"
+        for name in ("index.html", "replay.html"):
+            html = (docs / name).read_text(encoding="utf-8")
+            self.assertNotIn('id="data"', html)
+            self.assertNotIn("/api/analysis/", html)
 
     def test_invited_upload_is_private_and_authenticated(self):
         code = secrets.token_urlsafe(32)
-        port = self.start_server((), code)
+        port = self.start_server(code)
         headers = {"Authorization": f"Bearer {code}", "Content-Type": "application/json"}
         status, response_headers, _ = self.request(port, UPLOAD_PATH, "OPTIONS", headers={
             "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization,content-type",
@@ -109,11 +92,11 @@ class PublicDemoTest(unittest.TestCase):
         self.assertEqual(self.request(port, "/api/analysis/fishpond")[0], 404)
         self.assertEqual(self.request(port, UPLOAD_PATH)[0], 404)
         self.assertEqual(self.request(port, "/api/report", "POST", headers=headers)[0], 405)
-        self.assertEqual(self.request(self.start_server(()), UPLOAD_PATH, "POST", headers=headers)[0], 405)
+        self.assertEqual(self.request(self.start_server(), UPLOAD_PATH, "POST", headers=headers)[0], 405)
 
     def test_sampling_backfill_is_scoped_to_invited_river_analysis(self):
         code = secrets.token_urlsafe(32)
-        port = self.start_server((), code)
+        port = self.start_server(code)
         headers = {"Authorization": f"Bearer {code}", "Content-Type": "application/json"}
         filename = "三爺宮溪.csv"
         raw = (Path(__file__).resolve().parents[1] / filename).read_bytes()
@@ -172,7 +155,7 @@ class PublicDemoTest(unittest.TestCase):
 
     def test_invited_control_report_keeps_demo_separate_from_live(self):
         code = secrets.token_urlsafe(32)
-        port = self.start_server((), code)
+        port = self.start_server(code)
         headers = {"Authorization": f"Bearer {code}", "Content-Type": "application/json"}
         filename = "專家系統.csv"
         raw = (Path(__file__).resolve().parents[1] / filename).read_bytes()
@@ -216,7 +199,7 @@ class PublicDemoTest(unittest.TestCase):
 
         archive = MemoryArchive()
         invite = secrets.token_urlsafe(32)
-        port = self.start_server((), invite, archive)
+        port = self.start_server(invite, archive)
         auth = lambda code: {"Authorization": f"Bearer {code}", "Content-Type": "application/json"}
 
         self.assertEqual(self.request(port, ARCHIVE_LIST, "POST", headers=auth(invite))[0], 401)

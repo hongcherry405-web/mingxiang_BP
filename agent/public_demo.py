@@ -1,4 +1,4 @@
-"""Render 用的公開唯讀示範。以明確核准的版本庫 CSV 重跑歷史分析。"""
+"""Render 的邀請碼匯入分析與正式時序資料回放服務。"""
 from __future__ import annotations
 
 import base64
@@ -11,7 +11,6 @@ import os
 from contextlib import closing
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from threading import Lock
 
 from . import SPEC_VERSION, upload
@@ -19,7 +18,7 @@ from .config import Config
 from .dashboard import build_payload
 from .engine import Agent
 from .external import ExternalConnector
-from .loader import DATA_DIR, SITES
+from .loader import SITES
 from .preview import build_preview_payload
 from .replay_archive import ArchivedSource, ArchiveError, ReplayArchive
 from .standards import StandardsMonitor
@@ -27,7 +26,7 @@ from .store import Store
 from .trial_sampling import TrialSampling
 
 PAGES_ORIGIN = "https://hongcherry405-web.github.io"
-MODE = "public_demo_replay"
+MODE = "archive_replay_service"
 INVITED_MODE = "invited_upload_replay"
 ARCHIVE_MODE = "archived_replay"
 UPLOAD_LIMIT = 2 * 1024 * 1024
@@ -48,18 +47,12 @@ def encode_json(payload):
     return json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
-def analyze(site):
-    filename = SITES[site]["file"]
-    return analyze_file((Path(DATA_DIR) / filename).read_bytes(), filename, expected_site=site)
-
-
-def analyze_file(raw, filename, *, expected_site=None, selected_site=None, sampling=None, archive=None):
-    invited = expected_site is None
-    sd, _ = upload.parse_upload(raw, filename, max_cells=300_000 if invited else None)
-    if invited and (sd.end - sd.start).total_seconds() >= MAX_UPLOAD_HOURS * 3600:
+def analyze_file(raw, filename, *, selected_site=None, sampling=None, archive=None):
+    sd, _ = upload.parse_upload(raw, filename, max_cells=300_000)
+    if (sd.end - sd.start).total_seconds() >= MAX_UPLOAD_HOURS * 3600:
         raise upload.UploadError("線上分析的資料期間最多 180 天")
-    if invited and any(value is not None and not math.isfinite(value)
-                       for row in sd.rows.values() for value in row.values()):
+    if any(value is not None and not math.isfinite(value)
+           for row in sd.rows.values() for value in row.values()):
         raise upload.UploadError("資料含非有限數值")
     headers = upload.full_headers(sd)
     store = Store(":memory:")
@@ -68,14 +61,11 @@ def analyze_file(raw, filename, *, expected_site=None, selected_site=None, sampl
         if not site_id:
             raise upload.UploadError("無法判定場域，請選擇對應的場域")
         site = store.site(site_id)["key"]
-    if expected_site and site != expected_site:
-        raise ValueError("CSV 場域歸屬與核准清單不符")
     source = ArchivedSource(filename, site, headers, sd.rows, {
         "duplicate_hours": len(sd.duplicates), "conflict_cells": len(sd.conflicts),
         "format_error_rows": len(sd.format_errors),
     })
-    mode = INVITED_MODE if invited else MODE
-    payload = analyze_source(source, mode, selected=bool(selected_site), sampling=sampling)
+    payload = analyze_source(source, INVITED_MODE, selected=bool(selected_site), sampling=sampling)
     if archive is not None:
         payload["archive_id"] = archive.save(source, sha256(raw).hexdigest())
     return payload
@@ -106,7 +96,7 @@ def analyze_source(source, mode, *, selected=False, sampling=None):
     result = payload["files"][0]
     payload["export_meta"]["sites"][site].update(file=source.filename, **source.quality)
     period_hours = len(result["hours"])
-    entry = {INVITED_MODE: "邀請碼上傳檔案", MODE: "已核准的版本庫歷史 CSV",
+    entry = {INVITED_MODE: "邀請碼上傳檔案",
              ARCHIVE_MODE: "已確認匯入的時序資料"}[mode]
     result["source"].update(entry=entry, summary={"rows": len(source.rows),
                             "missing_hours": period_hours - len(source.rows)})
@@ -125,12 +115,10 @@ def analyze_source(source, mode, *, selected=False, sampling=None):
 
 
 class PublicDemoServer(ThreadingHTTPServer):
-    def __init__(self, address, sites, invite_code=None, archive=None):
+    def __init__(self, address, invite_code=None, archive=None):
         self.archive = archive
         self.invite_code = invite_code
         self.sampling = TrialSampling()
-        self.sites = sites
-        self.results = {}
         self.analysis_lock = Lock()
         super().__init__(address, PublicDemoHandler)
 
@@ -163,8 +151,7 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.partition("?")[0]
         if path == "/health":
-            sites = [{"id": site, "name": SITES[site]["name"]} for site in self.server.sites]
-            health = {"status": "ok", "mode": MODE, "spec_version": SPEC_VERSION, "sites": sites}
+            health = {"status": "ok", "mode": MODE, "spec_version": SPEC_VERSION}
             if self.server.archive:
                 health["private_archive"] = True
             if self.server.invite_code:
@@ -173,28 +160,10 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
                     "sites": [{"id": site, "name": meta["name"]} for site, meta in SITES.items()],
                 }
             return self.send_json(200, health)
-        prefix = "/api/analysis/"
-        site = path.removeprefix(prefix)
-        if not path.startswith(prefix) or site not in self.server.sites:
-            return self.send_json(404, {"error": "找不到此公開唯讀資源"})
-        result = self.server.results.get(site)
-        if result is not None:
-            return self.send_result(200, result)
-        if not self.server.analysis_lock.acquire(blocking=False):
-            return self.send_json(503, {"error": "正在分析，請稍後再試"})
-        try:
-            result = self.server.results.get(site)
-            if result is None:
-                result = encode_json(analyze(site))
-                self.server.results[site] = result
-        except (OSError, ValueError, RuntimeError, upload.UploadError):
-            return self.send_json(500, {"error": "示範分析失敗"})
-        finally:
-            self.server.analysis_lock.release()
-        return self.send_result(200, result)
+        return self.send_json(404, {"error": "找不到此資源"})
 
     def reject_write(self):
-        return self.send_json(405, {"error": "公開示範僅提供唯讀查詢"})
+        return self.send_json(405, {"error": "此服務不提供該操作"})
 
     do_PUT = do_PATCH = do_DELETE = reject_write
 
@@ -324,12 +293,6 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
 
 
 def serve():
-    approved = set(os.environ.get("PUBLIC_DEMO_SITES", "").replace(" ", "").split(",")) - {""}
-    if approved - SITES.keys():
-        raise SystemExit("PUBLIC_DEMO_SITES 含有未知場域代碼")
-    sites = tuple(site for site in SITES if site in approved)
-    if any(not (Path(DATA_DIR) / SITES[site]["file"]).is_file() for site in sites):
-        raise SystemExit("缺少已核准的版本庫歷史 CSV")
     port = int(os.environ.get("PORT", "10000"))
     invite_code = os.environ.get("UPLOAD_INVITE_CODE")
     if invite_code and not INVITE_FORMAT.fullmatch(invite_code):
@@ -347,8 +310,8 @@ def serve():
             raise SystemExit("請先安裝 requirements-render.txt 中的 PostgreSQL 驅動") from None
         except ArchiveError:
             raise SystemExit("正式時序資料庫初始化失敗，請確認 PostgreSQL 連線及資料表權限") from None
-    with PublicDemoServer(("0.0.0.0", port), sites, invite_code, archive) as server:
-        print(f"公開歷史分析示範已啟動，PORT={server.server_port}，核准場域 {len(sites)} 個", flush=True)
+    with PublicDemoServer(("0.0.0.0", port), invite_code, archive) as server:
+        print(f"匯入與回放服務已啟動，PORT={server.server_port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
