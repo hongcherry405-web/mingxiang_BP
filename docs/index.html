@@ -24,6 +24,13 @@ section h2 small{color:var(--muted);font-weight:normal;font-size:12px}
 button,select,input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:5px 9px}
 button{cursor:pointer}button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .row[hidden]{display:none}
+.mode-heading{margin:8px 0 0}
+.mode-heading button{display:flex;width:100%;align-items:center;justify-content:space-between;padding:9px 12px;text-align:left}
+.mode-heading button::after{content:'';width:7px;height:7px;border-right:2px solid;border-bottom:2px solid;transform:rotate(45deg);margin:0 3px 4px 10px}
+.mode-heading button[aria-expanded="true"]{color:var(--accent);border-color:var(--accent)}
+.mode-heading button[aria-expanded="true"]::after{transform:rotate(225deg);margin-bottom:0}
+.mode-panel{padding:12px}
+.mode-status:has(#reconnect:not([hidden])),.mode-status:has(#apiMessage:not(:empty)){margin-top:8px}
 #analysisResults:not([hidden]){display:flex;flex-direction:column;gap:14px}
 #baseControls{padding:0;border:0;margin:8px 0;min-width:0}
 #baseControls:disabled{opacity:.62}
@@ -63,48 +70,44 @@ td.nw{white-space:nowrap}
 <main>
   <section>
     <h2>選擇功能</h2>
-    <div class="row" role="group" aria-label="分析功能">
-      <button id="historyMode" type="button" class="primary" aria-pressed="true">歷史回放</button>
-      <button id="uploadMode" type="button" aria-pressed="false">匯入資料</button>
+    <h3 class="mode-heading"><button id="historyMode" type="button" aria-expanded="true" aria-controls="historyPanel">歷史回放</button></h3>
+    <div class="mode-panel" id="historyPanel" role="region" aria-labelledby="historyMode">
+      <div class="row">
+        <label for="fileSel">回放資料</label>
+        <select id="fileSel"></select>
+        <button id="showReplay" type="button" hidden>返回歷史回放</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label for="apiSite">後端核准場域</label>
+        <select id="apiSite" disabled></select>
+        <button id="runAnalysis" type="button" disabled>取得後端分析</button>
+      </div>
+    </div>
+    <h3 class="mode-heading"><button id="uploadMode" type="button" aria-expanded="false" aria-controls="invitePanel">匯入資料</button></h3>
+    <div class="mode-panel" id="invitePanel" role="region" aria-labelledby="uploadMode" hidden>
+      <p id="inviteAvailability" role="status">正在確認匯入服務。</p>
+      <form id="verifyInvite" class="row" hidden>
+        <label for="inviteCode">邀請碼</label>
+        <input id="inviteCode" type="password" minlength="32" maxlength="128" autocomplete="off" required>
+        <button type="submit">驗證邀請碼</button>
+      </form>
+      <form id="uploadAnalysis" hidden>
+        <p>接受 CSV、TXT、TSV（2 MiB 以內，資料期間最多 180 天）。檔案只用於本次分析。</p>
+        <div class="row">
+          <label for="inviteFile">資料檔案</label>
+          <input id="inviteFile" type="file" accept=".csv,.txt,.tsv" required>
+          <label for="inviteSite">場域</label>
+          <select id="inviteSite"></select>
+          <button type="submit" class="primary">上傳並分析</button>
+          <button type="button" id="endInvite">結束上傳</button>
+        </div>
+      </form>
+      <p id="inviteMessage" role="status" aria-live="polite"></p>
+    </div>
+    <div class="row mode-status">
       <button id="reconnect" type="button" hidden>重新連線</button>
       <span id="apiMessage" class="muted small" role="status"></span>
     </div>
-  </section>
-
-  <section id="historyPanel">
-    <h2>歷史回放</h2>
-    <div class="row">
-      <label for="fileSel">回放資料</label>
-      <select id="fileSel"></select>
-      <button id="showReplay" type="button" hidden>返回歷史回放</button>
-    </div>
-    <div class="row" style="margin-top:10px">
-      <label for="apiSite">後端核准場域</label>
-      <select id="apiSite" disabled></select>
-      <button id="runAnalysis" type="button" disabled>取得後端分析</button>
-    </div>
-  </section>
-
-  <section id="invitePanel" hidden>
-    <h2>邀請碼上傳分析</h2>
-    <p id="inviteAvailability" role="status">正在確認匯入服務。</p>
-    <form id="verifyInvite" class="row" hidden>
-      <label for="inviteCode">邀請碼</label>
-      <input id="inviteCode" type="password" minlength="32" maxlength="128" autocomplete="off" required>
-      <button type="submit">驗證邀請碼</button>
-    </form>
-    <form id="uploadAnalysis" hidden>
-      <p>接受 CSV、TXT、TSV（2 MiB 以內，資料期間最多 180 天）。檔案只用於本次分析。</p>
-      <div class="row">
-        <label for="inviteFile">資料檔案</label>
-        <input id="inviteFile" type="file" accept=".csv,.txt,.tsv" required>
-        <label for="inviteSite">場域</label>
-        <select id="inviteSite"></select>
-        <button type="submit" class="primary">上傳並分析</button>
-        <button type="button" id="endInvite">結束上傳</button>
-      </div>
-    </form>
-    <p id="inviteMessage" role="status" aria-live="polite"></p>
   </section>
 
   <section>
@@ -341,10 +344,8 @@ function setMode(mode) {
   const history=mode==='history';
   $('historyPanel').hidden=!history;
   $('invitePanel').hidden=history;
-  $('historyMode').setAttribute('aria-pressed',String(history));
-  $('uploadMode').setAttribute('aria-pressed',String(!history));
-  $('historyMode').classList.toggle('primary',history);
-  $('uploadMode').classList.toggle('primary',!history);
+  $('historyMode').setAttribute('aria-expanded',String(history));
+  $('uploadMode').setAttribute('aria-expanded',String(!history));
   $('inviteMessage').textContent='';
   lockUpload();
   if(history) display(REPLAY);
