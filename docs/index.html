@@ -336,12 +336,20 @@ async function inviteRequest(path, code, body) {
   }
   return result;
 }
+function samplingRpiText(record) {
+  if(!record?.rpi) return '';
+  if(record.rpi.result==='資料不足')
+    return `RPI 資料不足（${record.do_hour} 的 DO：${record.do_quality}）`;
+  return `RPI ${record.rpi.display} · ${record.rpi.level}（單次採樣值，非長期平均）`;
+}
 function samplingAction(task) {
   if(!P.sampling_session || task.type!=='附帶採樣' || task.status!=='open') return '';
   const record=task.sampling_backfill;
   const values=record?.fields;
   const detail=values?`<br><span class="meta">已試填 · ${esc(values.sampled_at.replace('T',' '))} · BOD5 ${esc(values.BOD5)} · SS ${esc(values.SS)} · 氨氮 ${esc(values.NH3N)} mg/L</span>`:'';
-  return `${detail}<br><button type="button" data-sampling="${esc(task.id)}">${values?'修改試填':'試填採樣'}</button>`;
+  const index=samplingRpiText(record);
+  const indexDetail=index?`<br><span class="meta">${esc(index)}</span>`:'';
+  return `${detail}${indexDetail}<br><button type="button" data-sampling="${esc(task.id)}">${values?'修改試填':'試填採樣'}</button>`;
 }
 
 let samplingTask=null;
@@ -375,7 +383,7 @@ $('samplingForm').onsubmit=async event=>{
     if(P!==payload) return;
     task.sampling_backfill=result;
     render();
-    if(samplingTask===task) $('samplingMessage').textContent='採樣回填已暫存。';
+    if(samplingTask===task) $('samplingMessage').textContent=['採樣回填已暫存。',samplingRpiText(result)].filter(Boolean).join(' ');
   } catch(error) {
     if(P===payload && samplingTask===task) $('samplingMessage').textContent=error.message;
   } finally {

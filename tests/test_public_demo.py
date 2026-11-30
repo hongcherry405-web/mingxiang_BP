@@ -141,4 +141,16 @@ class PublicDemoTest(unittest.TestCase):
         self.assertEqual(saved["task_id"], task["id"])
         self.assertEqual(saved["fields"], fields)
         self.assertTrue(saved["saved_at"])
-        self.assertEqual(save(fields={**fields, "SS": 8})[2]["fields"]["SS"], 8)
+        self.assertEqual(saved["do_hour"], "2026-01-08 08:00")
+        self.assertEqual(saved["do_value"], 7.68)
+        self.assertEqual(saved["rpi"]["display"], "1.00")
+        self.assertEqual(saved["rpi"]["level"], "未(稍)受污染")
+        changed = save(fields={**fields, "SS": 110})[2]
+        self.assertGreater(changed["rpi"]["result"], saved["rpi"]["result"])
+        flagged = save(fields={**fields, "sampled_at": "2026-02-09T17:32"})[2]
+        self.assertEqual(flagged["rpi"]["result"], "資料不足")
+        self.assertIsNone(flagged["do_value"])
+        self.assertEqual(flagged["do_quality"], "被硬旗標排除")
+        no_data = save(fields={**fields, "sampled_at": "2026-05-02T09:30"})[2]
+        self.assertEqual(no_data["rpi"]["missing"], ["DO"])
+        self.assertEqual(no_data["do_quality"], "沒有該小時的現場資料")

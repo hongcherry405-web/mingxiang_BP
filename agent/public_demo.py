@@ -82,7 +82,7 @@ def analyze_file(raw, filename, *, expected_site=None, selected_site=None, sampl
         decision.pop("report", None)
     payload.update(mode=INVITED_MODE if invited else MODE, generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
     if invited and sampling is not None:
-        session = sampling.start(run.tasks)
+        session = sampling.start(run.tasks, result)
         if session:
             payload["sampling_session"] = session
     return payload
