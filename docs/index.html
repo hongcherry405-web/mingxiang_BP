@@ -97,7 +97,7 @@ td.nw{white-space:nowrap}
       <button type="submit">驗證邀請碼</button>
     </form>
     <form id="uploadAnalysis" hidden>
-      <p>接受 CSV、TXT、TSV（512 KiB 以內，資料期間最多 31 天）。檔案只用於本次分析。</p>
+      <p>接受 CSV、TXT、TSV（2 MiB 以內，資料期間最多 180 天）。檔案只用於本次分析。</p>
       <div class="row">
         <label for="inviteFile">資料檔案</label>
         <input id="inviteFile" type="file" accept=".csv,.txt,.tsv" required>
@@ -357,7 +357,7 @@ $('uploadAnalysis').onsubmit=async event=>{
   const file=$('inviteFile').files[0];
   if(!inviteCredential || !file) return;
   if(!file.size || file.size>inviteMaxBytes || !/\.(csv|txt|tsv)$/i.test(file.name)) {
-    $('inviteMessage').textContent='請選擇 512 KiB 以內的非空 CSV、TXT 或 TSV。';
+    $('inviteMessage').textContent='請選擇 2 MiB 以內的非空 CSV、TXT 或 TSV。';
     return;
   }
   const code=inviteCredential;

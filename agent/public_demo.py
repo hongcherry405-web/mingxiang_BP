@@ -26,8 +26,8 @@ from .store import Store
 PAGES_ORIGIN = "https://hongcherry405-web.github.io"
 MODE = "public_demo_replay"
 INVITED_MODE = "invited_upload_replay"
-UPLOAD_LIMIT = 512 * 1024
-MAX_UPLOAD_HOURS = 31 * 24
+UPLOAD_LIMIT = 2 * 1024 * 1024
+MAX_UPLOAD_HOURS = 180 * 24
 UPLOAD_PATH = "/api/invite/analysis"
 VERIFY_PATH = "/api/invite/verify"
 INVITE_FORMAT = re.compile(r"[A-Za-z0-9_-]{32,128}")
@@ -46,7 +46,7 @@ def analyze_file(raw, filename, *, expected_site=None, selected_site=None):
     invited = expected_site is None
     sd, _ = upload.parse_upload(raw, filename, max_cells=300_000 if invited else None)
     if invited and (sd.end - sd.start).total_seconds() >= MAX_UPLOAD_HOURS * 3600:
-        raise upload.UploadError("線上分析的資料期間最多 31 天")
+        raise upload.UploadError("線上分析的資料期間最多 180 天")
     if invited and any(value is not None and not math.isfinite(value)
                        for row in sd.rows.values() for value in row.values()):
         raise upload.UploadError("資料含非有限數值")
@@ -181,7 +181,7 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
         if len(size) > 8 or not size.isascii() or not size.isdecimal() or not int(size):
             return self.send_json(400, {"error": "上傳請求長度不正確"})
         if int(size) > 4 * ((UPLOAD_LIMIT + 2) // 3) + 2048:
-            return self.send_json(413, {"error": "檔案不得超過 512 KiB"})
+            return self.send_json(413, {"error": "檔案不得超過 2 MiB"})
         if not self.server.analysis_lock.acquire(blocking=False):
             return self.send_json(503, {"error": "正在分析，請稍後再試"})
         try:
@@ -196,7 +196,7 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
                 raise ValueError
             raw = base64.b64decode(data, validate=True)
             if len(raw) > UPLOAD_LIMIT:
-                return self.send_json(413, {"error": "檔案不得超過 512 KiB"})
+                return self.send_json(413, {"error": "檔案不得超過 2 MiB"})
             result = encode_json(analyze_file(raw, name, selected_site=site))
         except upload.UploadError as error:
             return self.send_json(422, {"error": str(error)})
