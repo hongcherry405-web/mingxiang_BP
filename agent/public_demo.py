@@ -74,6 +74,8 @@ def analyze_file(raw, filename, *, expected_site=None, selected_site=None, sampl
             raise RuntimeError("分析執行發生模組錯誤")
         payload = build_preview_payload(build_payload(run, store=store))
     result = payload["files"][0]
+    payload["export_meta"]["sites"][site].update(file=filename, duplicate_hours=len(sd.duplicates),
+                                               conflict_cells=len(sd.conflicts), format_error_rows=len(sd.format_errors))
     result["source"].update(entry="邀請碼上傳檔案" if invited else "已核准的版本庫歷史 CSV",
                             summary={"rows": len(sd.rows), "missing_hours": len(sd.missing_hours())})
     if selected_site:
