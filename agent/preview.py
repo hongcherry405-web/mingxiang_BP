@@ -149,7 +149,7 @@ td.nw{white-space:nowrap}
 <header>
   <h1>AIoT 決策 Agent · 分析結果</h1>
   <span class="badge" id="connection" role="status">未連結後端</span>
-  <span class="badge demo" id="resultMode">歷史回放</span>
+  <span class="badge demo" id="resultMode">尚未選擇功能</span>
   <span class="muted small" id="genInfo"></span>
   <span style="flex:1"></span>
   <button id="theme" type="button">深/淺</button>
@@ -157,8 +157,8 @@ td.nw{white-space:nowrap}
 <main>
   <section>
     <h2>選擇功能</h2>
-    <h3 class="mode-heading"><button id="historyMode" type="button" aria-expanded="true" aria-controls="historyPanel">歷史回放</button></h3>
-    <div class="mode-panel" id="historyPanel" role="region" aria-labelledby="historyMode">
+    <h3 class="mode-heading"><button id="historyMode" type="button" aria-expanded="false" aria-controls="historyPanel">歷史回放</button></h3>
+    <div class="mode-panel" id="historyPanel" role="region" aria-labelledby="historyMode" hidden>
       <div class="row">
         <label for="fileSel">回放資料</label>
         <select id="fileSel"></select>
@@ -207,10 +207,10 @@ td.nw{white-space:nowrap}
       <select id="baseHour"></select>
       <button type="button" id="toLatest">回到檔案最後時間</button>
     </fieldset>
-    <div class="muted small" id="rangeInfo"></div>
+    <div class="muted small" id="rangeInfo">選擇回放資料或完成匯入後，即可選擇日期與小時。</div>
   </section>
 
-  <div id="analysisResults">
+  <div id="analysisResults" hidden>
   <section id="alertBox"><h2>預警<small id="alertSub"></small></h2><div id="alerts"></div></section>
   <section><h2>目前狀況<small>基準時間當下</small></h2><div id="status"></div></section>
   <section><h2>趨勢<small>截至基準時間</small></h2>
@@ -381,7 +381,7 @@ try {
 } catch {}
 const apiMode='public_demo_replay';
 const inviteMode='invited_upload_replay';
-let activeMode='history';
+let activeMode=null;
 let modeRevision=0;
 let inviteCredential='';
 let inviteMaxBytes=0;
@@ -611,7 +611,6 @@ $('runAnalysis').onclick=async()=>{
 };
 $('showReplay').onclick=()=>display(REPLAY);
 $('reconnect').onclick=connect;
-display(REPLAY);
 if(apiBase) connect();
 else {
   inviteAvailability('尚無可用的匯入服務網址。');
