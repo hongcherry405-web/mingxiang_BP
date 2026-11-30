@@ -10,13 +10,13 @@ from unittest.mock import patch
 
 from agent import SPEC_VERSION
 from agent.public_demo import (
-    INVITED_MODE, MODE, PAGES_ORIGIN, REPORT_PATH, SAMPLING_PATH, TASK_PATH, UPLOAD_LIMIT, UPLOAD_PATH, VERIFY_PATH, PublicDemoServer, analyze,
+    ARCHIVE_LIST, ARCHIVE_MODE, ARCHIVE_REPLAY, INVITED_MODE, MODE, PAGES_ORIGIN, REPORT_PATH, SAMPLING_PATH, TASK_PATH, UPLOAD_LIMIT, UPLOAD_PATH, VERIFY_PATH, PublicDemoServer, analyze,
 )
 
 
 class PublicDemoTest(unittest.TestCase):
-    def start_server(self, sites, code=None):
-        server = PublicDemoServer(("127.0.0.1", 0), sites, code)
+    def start_server(self, sites, code=None, archive=None):
+        server = PublicDemoServer(("127.0.0.1", 0), sites, code, archive)
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
@@ -197,3 +197,47 @@ class PublicDemoTest(unittest.TestCase):
         self.assertEqual(saved["verification"]["result"], "unverifiable")
         self.assertNotIn("executor", saved["report"])
         self.assertEqual(report(fields, confirmed=True)[0], 422)
+
+    def test_archived_replay_requires_separate_code_and_valid_source(self):
+        class MemoryArchive:
+            code = secrets.token_urlsafe(32)
+            key = "a" * 32
+            source = None
+
+            def save(self, source, fingerprint):
+                self.source = source
+                return self.key
+
+            def load(self, key):
+                return self.source if key == self.key else None
+
+            def list(self):
+                return [{"id": self.key}] if self.source else []
+
+        archive = MemoryArchive()
+        invite = secrets.token_urlsafe(32)
+        port = self.start_server((), invite, archive)
+        auth = lambda code: {"Authorization": f"Bearer {code}", "Content-Type": "application/json"}
+
+        self.assertEqual(self.request(port, ARCHIVE_LIST, "POST", headers=auth(invite))[0], 401)
+        self.assertEqual(self.request(port, ARCHIVE_LIST)[0], 404)
+        self.assertEqual(self.request(port, ARCHIVE_LIST, "POST", headers=auth(archive.code))[2]["sources"], [])
+        data = base64.b64encode("日期,小時,DO1 即時值\n2026/06/20,0,4\n2026/06/20,1,3".encode()).decode()
+        request = {"filename": "private.csv", "site": "fishpond", "data": data}
+        status, _, _ = self.request(port, UPLOAD_PATH, "POST", headers=auth(invite), body=json.dumps({
+            **request, "archive_code": invite,
+        }))
+        self.assertEqual(status, 403)
+        status, _, saved = self.request(port, UPLOAD_PATH, "POST", headers=auth(invite), body=json.dumps({
+            **request, "archive_code": archive.code,
+        }))
+        self.assertEqual(status, 200)
+        self.assertEqual(saved["archive_id"], archive.key)
+        body = json.dumps({"id": archive.key})
+        status, _, replay = self.request(port, ARCHIVE_REPLAY, "POST", headers=auth(archive.code), body=body)
+        self.assertEqual(status, 200)
+        self.assertEqual(replay["mode"], ARCHIVE_MODE)
+        self.assertNotIn("sampling_session", replay)
+        self.assertEqual(replay["files"][0]["hours"], ["2026-06-20 00:00", "2026-06-20 01:00"])
+        archive.source = None
+        self.assertEqual(self.request(port, ARCHIVE_REPLAY, "POST", headers=auth(archive.code), body=body)[0], 404)

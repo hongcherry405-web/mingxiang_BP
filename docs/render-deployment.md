@@ -84,3 +84,15 @@ Render 部署新版後，仍須透過 GitHub Pages 的既有審查與發布流�
 邀請碼匯入後，在「處理任務」可回填各類型工單的欄位，或填寫並確認實際完成時間。紀錄驗證類工單依既有必填欄位規則顯示待補填或完成驗證，感測驗證類只能展示進入觀察期。附帶採樣的採樣結果使用工單旁同一個「試填採樣」入口。
 
 在「決策與通知」展開控制類決策後，可試用照建議執行、部分執行、執行其他動作及未執行回報。可驗證表單與回報狀態，歷史資料無法驗證測試回報的執行成效。請使用測試代稱，工單維護人員與回報人欄位不寫入匯出檔。這些功能不會控制設備，也不需要新增資料庫。
+
+### 正式時序資料回放（選配 PostgreSQL）
+
+若要讓上傳資料在 Render 重啟後仍可選取，先建立或準備一個 PostgreSQL 資料庫。若採用 Render Free PostgreSQL，資料庫建立後 30 天到期，請在到期前備份。資料庫和服務應設在同一區域，使用 Render 提供的 Internal Database URL。
+
+1. 將 Web Service 的 **Build Command** 設為 `python -m pip install -r requirements-render.txt && python -m compileall -q agent`。啟動指令仍為 `python -m agent serve-public`。
+2. 到 Web Service 的 **Environment** 同時新增 `REPLAY_ARCHIVE_DSN`（PostgreSQL 連線網址）和 `REPLAY_ARCHIVE_CODE`（與 `UPLOAD_INVITE_CODE` 不同的隨機碼，可用 `python -c "import secrets; print(secrets.token_urlsafe(32))"` 產生）。請用私下管道管理這些值。
+3. 有正式設定時，將與正式分析相同的 JSON 設定放入 `REPLAY_ARCHIVE_CONFIG`。未提供時採用服務本機設定或未逐項確認的預設，依既有規則暫停依賴未確認參數的功能。部署後可在 `/health` 檢查 `private_archive: true`。
+4. 在「匯入資料」驗證原本的邀請碼，選檔並勾選「將此檔案保存至正式時序儲存」，填入正式資料存取碼。只有具備明確場域與通過分析驗收的逐時資料會保存。
+5. 到「歷史回放」，輸入正式資料存取碼，選取一筆有效來源，再設定起訖日期。後端會從該來源的第一個小時起計算，首頁將畫面與匯出限制在所選區間。回放不建立試用回填工作階段。
+
+資料庫會保留已驗證且已歸屬場域的逐時資料。線上目前按單筆來源回放；若管理者要讓資料退出回放清單，可在資料庫將對應來源的 `agent_replay_sources.active` 設為 `false`。具存取碼的使用者可讀取此服務的有效來源，清單顯示最新 200 筆。回放不抓取即時外部觀測，這個部署未提供已保存的外部測站資料。未設定 PostgreSQL 時，原有內嵌回放與試用匯入仍可使用。

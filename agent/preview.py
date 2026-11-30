@@ -178,6 +178,25 @@ td.nw{white-space:nowrap}
         <select id="apiSite" disabled></select>
         <button id="runAnalysis" type="button" disabled>取得後端分析</button>
       </div>
+      <div id="archivePanel" hidden>
+        <form id="archiveLogin" class="row">
+          <label for="archiveCode">正式資料存取碼</label>
+          <input id="archiveCode" type="password" autocomplete="off" required>
+          <button type="submit">查詢已匯入資料</button>
+        </form>
+        <div id="archivePicker" class="row" hidden>
+          <label for="archiveSource">已匯入的有效資料</label>
+          <select id="archiveSource"></select>
+          <button type="button" id="runArchive">讀取並回放</button>
+        </div>
+        <span id="archiveMessage" role="status"></span>
+      </div>
+      <form class="row" id="replayRange" style="margin-top:10px">
+        <label for="replayFrom">回放起日</label><input id="replayFrom" type="date" required>
+        <label for="replayUntil">回放迄日</label><input id="replayUntil" type="date" required>
+        <button type="submit">套用期間</button>
+        <span id="replayRangeStatus" role="status"></span>
+      </form>
     </div>
     <h3 class="mode-heading"><button id="uploadMode" type="button" aria-expanded="false" aria-controls="invitePanel">匯入資料</button></h3>
     <div class="mode-panel" id="invitePanel" role="region" aria-labelledby="uploadMode" hidden>
@@ -188,7 +207,7 @@ td.nw{white-space:nowrap}
         <button type="submit">驗證邀請碼</button>
       </form>
       <form id="uploadAnalysis" hidden>
-        <p>接受 CSV、TXT、TSV（2 MiB 以內，資料期間最多 180 天）。檔案只用於本次分析。</p>
+        <p>接受 CSV、TXT、TSV（2 MiB 以內，資料期間最多 180 天）。可選擇將已驗證的資料保存供日後回放。</p>
         <div class="row">
           <label for="inviteFile">資料檔案</label>
           <input id="inviteFile" type="file" accept=".csv,.txt,.tsv" required>
@@ -196,6 +215,11 @@ td.nw{white-space:nowrap}
           <select id="inviteSite"></select>
           <button type="submit" class="primary">上傳並分析</button>
           <button type="button" id="endInvite">結束上傳</button>
+        </div>
+        <div id="archiveSaveOption" hidden>
+          <label><input type="checkbox" id="archiveSave"> 將此檔案保存至正式時序儲存</label>
+          <label for="archiveSaveCode">正式資料存取碼</label>
+          <input id="archiveSaveCode" type="password" autocomplete="off" disabled>
         </div>
       </form>
       <p id="inviteMessage" role="status" aria-live="polite"></p>
@@ -303,7 +327,47 @@ function fromInputs(){if(!F)return;const d=$('baseDate').value,h=$('baseHour').v
   if(key<F.hours[0])key=F.hours[0];if(key>F.hours[F.hours.length-1])key=F.hours[F.hours.length-1];
   let i=F.hours.indexOf(key);if(i<0){i=F.hours.findIndex(x=>x>key);if(i<0)i=F.hours.length-1}setBase(i)}
 $('baseDate').onchange=fromInputs;$('baseHour').onchange=fromInputs;$('toLatest').onclick=()=>F&&setBase(F.hours.length-1);
-function pick(i){F=P.files[i];
+function pick(i){
+  F=P.files[i];
+  $('replayRangeStatus').textContent='';
+  if(activeMode==='history') {
+    const first=F.hours[0].slice(0,10),last=F.hours.at(-1).slice(0,10);
+    for(const id of ['replayFrom','replayUntil']) {
+      $(id).min=first;
+      $(id).max=last;
+    }
+    $('replayFrom').value=first;
+    $('replayUntil').value=last;
+  }
+  setFileView();
+}
+
+$('replayRange').onsubmit=event=>{
+  event.preventDefault();
+  const source=P.files[Number($('fileSel').value)];
+  if(activeMode!=='history' || !source) return;
+  const from=$('replayFrom').value,until=$('replayUntil').value;
+  const first=source.hours.findIndex(hour=>hour.slice(0,10)>=from);
+  const end=source.hours.findLastIndex(hour=>hour.slice(0,10)<=until);
+  if(first<0 || end<first) {
+    $('replayRangeStatus').textContent='回放起日須早於或等於迄日，且所選期間需有資料。';
+    return;
+  }
+  const slice=series=>series?.slice(first,end+1);
+  const inRange=time=>time.slice(0,10)>=from && time.slice(0,10)<=until;
+  F={...source,hours:slice(source.hours),lights:slice(source.lights),worst:slice(source.worst),
+    river:slice(source.river),
+    fallbacks:Object.fromEntries(Object.entries(source.fallbacks).filter(([i])=>i>=first && i<=end)
+      .map(([i,value])=>[i-first,value])),
+    trends:source.trends.map(chart=>({...chart,series:chart.series.map(series=>({...series,
+      values:slice(series.values),flagged:slice(series.flagged),upper:slice(series.upper)}))})),
+    decisions:source.decisions.filter(d=>inRange(d.time)),notes:source.notes.filter(n=>inRange(n.time)),
+    alerts:source.alerts.filter(a=>inRange(a.first_time)),tasks:source.tasks.filter(t=>inRange(t.opened))};
+  $('replayRangeStatus').textContent='已套用回放期間。';
+  setFileView();
+};
+
+function setFileView(){
   $('baseControls').disabled=false;
   $('analysisResults').hidden=false;
   const a=F.hours[0],b=F.hours[F.hours.length-1];
@@ -357,7 +421,7 @@ function render(){if(!F)return;const t=now(),code=F.lights[H],col=LCOL[code];
     !d.voided && d.status!=='voided' && !d.reported && !d.report?.reported && !d.trial_report).slice().reverse():[];
   showList('pendingReports',pending.map(d=>`<div class="item"><div class="meta">${esc(d.time)} · ${esc(d.id)} · ${esc(d.lid)}</div>
     <p>${esc(d.advice||'')}</p>${reportAction(d)}</div>`),activeMode==='history'?'歷史回放的待回報清單依 v7.9 第 16 節留空。':'沒有待回報的控制類決策。');
-  const checks=(P.selfchecks||[]).filter(check=>check.time<=t).slice().reverse();
+  const checks=(P.selfchecks||[]).filter(check=>check.time>=F.hours[0] && check.time<=t).slice().reverse();
   showList('selfchecks',checks.map(check=>`<details class="item"><summary>${esc(check.time)}${check.failed?' · 自檢失敗（F2）':''}</summary><pre>${esc(check.text)}</pre></details>`),
     P.selfchecks==null?'此分析版本未提供每日自檢資料。':'基準時間以前沒有每日自檢報告。');
   const paused=P.paused;
@@ -447,7 +511,7 @@ function exportContext(i0) { return {i0,i1:H,ids:[F.site],site:F.site}; }
 function previewExports() {
   const site=F.site, label=F.site_name;
   const meta=P.export_meta||{};
-  const D={mode:'replay',report_mode:P.mode===inviteMode?'匯入分析（歷史資料）':'歷史回放',
+  const D={mode:'replay',report_mode:P.mode===inviteMode?'匯入分析（歷史資料）':P.mode===archiveMode?'正式時序資料回放':'歷史回放',
     hours:F.hours, lights:{[site]:F.lights}, fallbacks:{[site]:F.fallbacks},
     worst:{[site]:F.worst||[]}, trends:{[site]:F.trends}, retro:{[site]:F.retro||[]},
     river:{[site]:F.river}, decisions:F.decisions,tasks:F.tasks,
@@ -495,7 +559,7 @@ $('theme').onclick=()=>{const cur=document.documentElement.dataset.theme||(match
 function display(payload) {
   P=payload;
   const replay=P===REPLAY;
-  $('resultMode').textContent=replay?'歷史回放（內嵌資料）':P.mode===inviteMode?'上傳分析（歷史資料）':'後端分析（歷史資料）';
+  $('resultMode').textContent=replay?'歷史回放（內嵌資料）':P.mode===inviteMode?'上傳分析（歷史資料）':P.mode===archiveMode?'正式時序資料回放':'後端分析（歷史資料）';
   $('showReplay').hidden=replay;
   const generated=P.generated_at||'';
   const stamp=replay?generated.replace('T',' ').slice(0,16):new Date(generated).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'});
@@ -513,6 +577,8 @@ try {
 } catch {}
 const apiMode='public_demo_replay';
 const inviteMode='invited_upload_replay';
+const archiveMode='archived_replay';
+let archiveCredential='';
 let activeMode=null;
 let modeRevision=0;
 let inviteCredential='';
@@ -707,6 +773,9 @@ function lockUpload() {
   samplingTask=null;
   inviteCredential='';
   $('inviteCode').value='';
+  $('archiveSaveCode').value='';
+  $('archiveSave').checked=false;
+  $('archiveSaveCode').disabled=true;
   $('inviteFile').value='';
   $('uploadAnalysis').hidden=true;
   $('verifyInvite').hidden=!inviteMaxBytes;
@@ -738,11 +807,65 @@ function setMode(mode) {
   $('historyMode').setAttribute('aria-expanded',String(history));
   $('uploadMode').setAttribute('aria-expanded',String(!history));
   $('inviteMessage').textContent='';
+  clearArchiveSelection();
+  if(history || P.mode===archiveMode) display(REPLAY);
   lockUpload();
-  if(history) display(REPLAY);
 }
 $('historyMode').onclick=()=>setMode('history');
 $('uploadMode').onclick=()=>setMode('upload');
+
+function clearArchiveSelection() {
+  archiveCredential='';
+  $('archiveCode').value='';
+  $('archiveSource').textContent='';
+  $('archivePicker').hidden=true;
+  $('archiveMessage').textContent='';
+}
+$('archiveLogin').onsubmit=async event=>{
+  event.preventDefault();
+  const revision=modeRevision;
+  const code=$('archiveCode').value.trim();
+  clearArchiveSelection();
+  const button=event.currentTarget.querySelector('button');
+  button.disabled=true;
+  $('archiveMessage').textContent='正在讀取資料清單。';
+  try {
+    const result=await inviteRequest('/api/archive/list',code);
+    if(revision!==modeRevision) return;
+    archiveCredential=code;
+    $('archiveSource').innerHTML=result.sources.map(item=>`<option value="${esc(item.id)}">${esc(item.filename)} · ${esc(item.site)} · ${esc(item.start)} 至 ${esc(item.end)}</option>`).join('');
+    $('archivePicker').hidden=!result.sources.length;
+    $('archiveMessage').textContent=result.sources.length?'':'尚未保存任何有效資料。';
+  } catch(error) {
+    if(revision===modeRevision) $('archiveMessage').textContent=error.message;
+  } finally {
+    button.disabled=false;
+  }
+};
+$('runArchive').onclick=async()=>{
+  const revision=modeRevision, id=$('archiveSource').value;
+  if(activeMode!=='history' || !archiveCredential || !id) return;
+  $('runArchive').disabled=true;
+  $('archiveMessage').textContent='正在重跑歷史分析。';
+  try {
+    const result=await inviteRequest('/api/archive/replay',archiveCredential,JSON.stringify({id}));
+    if(revision!==modeRevision) return;
+    if(result.mode!==archiveMode || result.spec_version!==REPLAY.spec_version || !result.files?.[0]?.hours?.length)
+      throw new Error('正式時序資料回放格式不正確。');
+    display(result);
+    $('archiveMessage').textContent='已載入，可設定回放起訖日期。';
+  } catch(error) {
+    if(revision===modeRevision) $('archiveMessage').textContent=error.message;
+  } finally {
+    $('runArchive').disabled=false;
+  }
+};
+$('archiveSave').onchange=()=>{
+  const enabled=$('archiveSave').checked;
+  $('archiveSaveCode').disabled=!enabled;
+  $('archiveSaveCode').required=enabled;
+  if(!enabled) $('archiveSaveCode').value='';
+};
 
 function inviteAvailability(message) {
   $('inviteAvailability').textContent=message;
@@ -817,7 +940,12 @@ $('uploadAnalysis').onsubmit=async event=>{
   try {
     const data=await fileBase64(file);
     if(revision!==modeRevision || inviteCredential!==code) return;
-    const body=JSON.stringify({filename:file.name, site:$('inviteSite').value||null, data});
+    const request={filename:file.name,site:$('inviteSite').value||null,data};
+    if($('archiveSave').checked && !$('archiveSaveOption').hidden) {
+      request.archive_code=$('archiveSaveCode').value.trim();
+      $('archiveSaveCode').value='';
+    }
+    const body=JSON.stringify(request);
     const result=await inviteRequest('/api/invite/analysis',code,body);
     if(revision!==modeRevision || inviteCredential!==code) return;
     if(result.mode!==inviteMode || result.spec_version!==REPLAY.spec_version ||
@@ -828,7 +956,8 @@ $('uploadAnalysis').onsubmit=async event=>{
     samplingTask=null;
     display(result);
     $('inviteFile').value='';
-    $('inviteMessage').textContent=result.sampling_session?'分析完成。可試用工單回填及控制類決策回報。':'分析完成。可在下方查看結果。';
+    $('inviteMessage').textContent=result.archive_id?'已保存到正式時序儲存。可切到歷史回放查詢。':
+      result.sampling_session?'分析完成。可試用工單回填及控制類決策回報。':'分析完成。可在下方查看結果。';
   } catch(error) {
     if(revision!==modeRevision) return;
     if(error.status===401) lockUpload();
@@ -873,6 +1002,8 @@ async function connect() {
         throw new Error('Unexpected health response');
       }
       configureInvite(data.invite_upload);
+      $('archivePanel').hidden=data.private_archive!==true;
+      $('archiveSaveOption').hidden=data.private_archive!==true;
       catalog=data.sites;
       $('apiSite').innerHTML=catalog.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
       enableAnalysis(catalog.length>0);
