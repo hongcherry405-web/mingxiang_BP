@@ -1,7 +1,11 @@
 """Render 用的公開唯讀示範。以明確核准的版本庫 CSV 重跑歷史分析。"""
 from __future__ import annotations
 
+import base64
+import hmac
 import json
+import math
+import re
 import os
 from contextlib import closing
 from datetime import datetime, timezone
@@ -21,6 +25,12 @@ from .store import Store
 
 PAGES_ORIGIN = "https://hongcherry405-web.github.io"
 MODE = "public_demo_replay"
+INVITED_MODE = "invited_upload_replay"
+UPLOAD_LIMIT = 512 * 1024
+MAX_UPLOAD_HOURS = 31 * 24
+UPLOAD_PATH = "/api/invite/analysis"
+VERIFY_PATH = "/api/invite/verify"
+INVITE_FORMAT = re.compile(r"[A-Za-z0-9_-]{32,128}")
 
 
 def encode_json(payload):
@@ -29,34 +39,51 @@ def encode_json(payload):
 
 def analyze(site):
     filename = SITES[site]["file"]
-    cfg = Config().confirm_all_defaults(by="回放示範（公開展示，不寫回設定）")
-    # 走既有的上傳解析、場域歸屬及合併邏輯。每次計算使用獨立的記憶體資料庫。
+    return analyze_file((Path(DATA_DIR) / filename).read_bytes(), filename, expected_site=site)
+
+
+def analyze_file(raw, filename, *, expected_site=None, selected_site=None):
+    invited = expected_site is None
+    sd, _ = upload.parse_upload(raw, filename, max_cells=300_000 if invited else None)
+    if invited and (sd.end - sd.start).total_seconds() >= MAX_UPLOAD_HOURS * 3600:
+        raise upload.UploadError("線上分析的資料期間最多 31 天")
+    if invited and any(value is not None and not math.isfinite(value)
+                       for row in sd.rows.values() for value in row.values()):
+        raise upload.UploadError("資料含非有限數值")
+    cfg = Config().confirm_all_defaults(by="回放示範（不寫回設定）")
     store = Store(":memory:")
     with closing(store.db):
-        sd, info = upload.preview(store, (Path(DATA_DIR) / filename).read_bytes(), filename)
-        if info["site"] != site:
-            raise ValueError("CSV 場域歸屬與核准清單不符")
-        source, _ = store.new_source("upload", filename, upload.full_headers(sd))
+        assignment = store.site(selected_site)["site_id"] if selected_site else None
+        source, _ = store.new_source("upload", filename, upload.full_headers(sd), site_id=assignment)
         store.merge_rows(source, sd.rows)
+        data = store.site_data()
+        site = selected_site or next(iter(data), None)
+        if not site:
+            raise upload.UploadError("無法判定場域，請選擇對應的場域")
+        if expected_site and site != expected_site:
+            raise ValueError("CSV 場域歸屬與核准清單不符")
         connector = ExternalConnector(cfg, mode="replay", saved_path="")
         standards = StandardsMonitor(cfg, mode="replay", state_path=None)
-        run = Agent(cfg, data=store.site_data(), mode="replay", external=connector, standards=standards).run()
+        run = Agent(cfg, data=data, mode="replay", external=connector, standards=standards).run()
         if run.errors:
             raise RuntimeError("分析執行發生模組錯誤")
         payload = build_preview_payload(build_payload(run, store=store))
     result = payload["files"][0]
-    result["source"].update(entry="已核准的版本庫歷史 CSV",
-                            summary={key: info[key] for key in ("rows", "missing_hours")})
+    result["source"].update(entry="邀請碼上傳檔案" if invited else "已核准的版本庫歷史 CSV",
+                            summary={"rows": len(sd.rows), "missing_hours": len(sd.missing_hours())})
+    if selected_site:
+        result["source"]["basis"] = "使用者選定"
     result["external_reason"] = connector.status(site)["reason"]
     for decision in result["decisions"]:
         decision.pop("scada", None)
         decision.pop("report", None)
-    payload.update(mode=MODE, generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    payload.update(mode=INVITED_MODE if invited else MODE, generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
     return payload
 
 
 class PublicDemoServer(ThreadingHTTPServer):
-    def __init__(self, address, sites):
+    def __init__(self, address, sites, invite_code=None):
+        self.invite_code = invite_code
         self.sites = sites
         self.results = {}
         self.analysis_lock = Lock()
@@ -92,8 +119,13 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
         path = self.path.partition("?")[0]
         if path == "/health":
             sites = [{"id": site, "name": SITES[site]["name"]} for site in self.server.sites]
-            return self.send_json(200, {"status": "ok", "mode": MODE, "spec_version": SPEC_VERSION,
-                                        "sites": sites})
+            health = {"status": "ok", "mode": MODE, "spec_version": SPEC_VERSION, "sites": sites}
+            if self.server.invite_code:
+                health["invite_upload"] = {
+                    "max_bytes": UPLOAD_LIMIT,
+                    "sites": [{"id": site, "name": meta["name"]} for site, meta in SITES.items()],
+                }
+            return self.send_json(200, health)
         prefix = "/api/analysis/"
         site = path.removeprefix(prefix)
         if not path.startswith(prefix) or site not in self.server.sites:
@@ -117,7 +149,64 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
     def reject_write(self):
         return self.send_json(405, {"error": "公開示範僅提供唯讀查詢"})
 
-    do_POST = do_PUT = do_PATCH = do_DELETE = reject_write
+    do_PUT = do_PATCH = do_DELETE = reject_write
+
+    def do_OPTIONS(self):
+        if (not self.server.invite_code or self.path not in (UPLOAD_PATH, VERIFY_PATH)
+                or self.headers.get("Origin") != PAGES_ORIGIN
+                or self.headers.get("Access-Control-Request-Method") != "POST"):
+            return self.reject_write()
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", PAGES_ORIGIN)
+        self.send_header("Access-Control-Allow-Methods", "POST")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+        self.send_header("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+        self.end_headers()
+
+    def do_POST(self):
+        code = self.server.invite_code
+        if not code or self.path not in (UPLOAD_PATH, VERIFY_PATH):
+            return self.reject_write()
+        if self.headers.get("Origin") not in (None, PAGES_ORIGIN):
+            return self.send_json(403, {"error": "不允許此網站來源"})
+        scheme, _, credential = self.headers.get("Authorization", "").partition(" ")
+        if (scheme.lower() != "bearer" or not INVITE_FORMAT.fullmatch(credential)
+                or not hmac.compare_digest(credential, code)):
+            return self.send_json(401, {"error": "邀請碼不正確"})
+        if self.path == VERIFY_PATH:
+            return self.send_json(200, {"authorized": True})
+        if self.headers.get_content_type() != "application/json":
+            return self.send_json(415, {"error": "上傳請求須為 JSON"})
+        size = self.headers.get("Content-Length", "")
+        if len(size) > 8 or not size.isascii() or not size.isdecimal() or not int(size):
+            return self.send_json(400, {"error": "上傳請求長度不正確"})
+        if int(size) > 4 * ((UPLOAD_LIMIT + 2) // 3) + 2048:
+            return self.send_json(413, {"error": "檔案不得超過 512 KiB"})
+        if not self.server.analysis_lock.acquire(blocking=False):
+            return self.send_json(503, {"error": "正在分析，請稍後再試"})
+        try:
+            body = json.loads(self.rfile.read(int(size)))
+            if not isinstance(body, dict):
+                raise ValueError
+            name, site, data = (body.get(key) for key in ("filename", "site", "data"))
+            if (not isinstance(name, str) or not 1 <= len(name) <= 180
+                    or not name.isprintable() or "/" in name or "\\" in name
+                    or not isinstance(data, str)
+                    or (site is not None and (not isinstance(site, str) or site not in SITES))):
+                raise ValueError
+            raw = base64.b64decode(data, validate=True)
+            if len(raw) > UPLOAD_LIMIT:
+                return self.send_json(413, {"error": "檔案不得超過 512 KiB"})
+            result = encode_json(analyze_file(raw, name, selected_site=site))
+        except upload.UploadError as error:
+            return self.send_json(422, {"error": str(error)})
+        except (ValueError, OverflowError, RecursionError, TimeoutError):
+            return self.send_json(400, {"error": "請檢查檔案內容與上傳格式"})
+        except RuntimeError:
+            return self.send_json(500, {"error": "分析失敗，請檢查資料後重試"})
+        finally:
+            self.server.analysis_lock.release()
+        return self.send_result(200, result)
 
 
 def serve():
@@ -128,7 +217,10 @@ def serve():
     if any(not (Path(DATA_DIR) / SITES[site]["file"]).is_file() for site in sites):
         raise SystemExit("缺少已核准的版本庫歷史 CSV")
     port = int(os.environ.get("PORT", "10000"))
-    with PublicDemoServer(("0.0.0.0", port), sites) as server:
+    invite_code = os.environ.get("UPLOAD_INVITE_CODE")
+    if invite_code and not INVITE_FORMAT.fullmatch(invite_code):
+        raise SystemExit("UPLOAD_INVITE_CODE 須為 32 至 128 字元的 URL-safe 邀請碼")
+    with PublicDemoServer(("0.0.0.0", port), sites, invite_code) as server:
         print(f"公開歷史分析示範已啟動，PORT={server.server_port}，核准場域 {len(sites)} 個", flush=True)
         try:
             server.serve_forever()

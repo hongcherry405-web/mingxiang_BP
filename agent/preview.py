@@ -110,6 +110,7 @@ section h2 small{color:var(--muted);font-weight:normal;font-size:12px}
 .muted{color:var(--muted)}.small{font-size:12px}
 button,select,input{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:5px 9px}
 button{cursor:pointer}button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.row[hidden]{display:none}
 .row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
 .drop{border:2px dashed var(--line);border-radius:10px;padding:14px;text-align:center}
 .filemeta{margin-top:10px;font-size:13px}
@@ -173,6 +174,27 @@ td.nw{white-space:nowrap}
       <button type="button" id="toLatest">回到檔案最後時間</button>
       <span class="muted small" id="rangeInfo"></span>
     </div>
+  </section>
+
+  <section id="invitePanel" hidden>
+    <h2>邀請碼上傳分析</h2>
+    <form id="verifyInvite" class="row">
+      <label for="inviteCode">邀請碼</label>
+      <input id="inviteCode" type="password" minlength="32" maxlength="128" autocomplete="off" required>
+      <button type="submit">驗證邀請碼</button>
+    </form>
+    <form id="uploadAnalysis" hidden>
+      <p>接受 CSV、TXT、TSV（512 KiB 以內，資料期間最多 31 天）。檔案只用於本次分析。</p>
+      <div class="row">
+        <label for="inviteFile">資料檔案</label>
+        <input id="inviteFile" type="file" accept=".csv,.txt,.tsv" required>
+        <label for="inviteSite">場域</label>
+        <select id="inviteSite"></select>
+        <button type="submit" class="primary">上傳並分析</button>
+        <button type="button" id="endInvite">結束上傳</button>
+      </div>
+    </form>
+    <p id="inviteMessage" role="status" aria-live="polite"></p>
   </section>
 
   <section id="alertBox"><h2>預警<small id="alertSub"></small></h2><div id="alerts"></div></section>
@@ -327,7 +349,7 @@ $('theme').onclick=()=>{const cur=document.documentElement.dataset.theme||(match
 function display(payload) {
   P=payload;
   const replay=P===REPLAY;
-  $('resultMode').textContent=replay?'歷史回放（內嵌資料）':'後端分析（歷史資料）';
+  $('resultMode').textContent=replay?'歷史回放（內嵌資料）':P.mode===inviteMode?'上傳分析（歷史資料）':'後端分析（歷史資料）';
   $('showReplay').hidden=replay;
   const generated=P.generated_at||'';
   const stamp=replay?generated.replace('T',' ').slice(0,16):new Date(generated).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'});
@@ -346,6 +368,110 @@ try {
      url.pathname==='/' && !url.search && !url.hash) apiBase=url.origin;
 } catch {}
 const apiMode='public_demo_replay';
+const inviteMode='invited_upload_replay';
+let inviteCredential='';
+let inviteMaxBytes=0;
+
+async function inviteRequest(path, code, body) {
+  const headers={Authorization:'Bearer '+code};
+  if(body) headers['Content-Type']='application/json';
+  const res=await fetch(apiBase+path, {method:'POST', headers, body, mode:'cors',
+    credentials:'omit', cache:'no-store', redirect:'error', signal:AbortSignal.timeout(body?120000:15000)});
+  if(!res.headers.get('content-type')?.includes('application/json')) throw new Error('服務無法回應，請稍後重試。');
+  const result=await res.json();
+  if(!res.ok) {
+    if(res.status===401) lockUpload();
+    throw new Error(result.error||'服務無法回應，請稍後重試。');
+  }
+  return result;
+}
+function lockUpload() {
+  inviteCredential='';
+  $('inviteFile').value='';
+  $('uploadAnalysis').hidden=true;
+  $('verifyInvite').hidden=false;
+  if(P.mode===inviteMode) display(REPLAY);
+}
+function configureInvite(info) {
+  const sites=info?.sites;
+  const enabled=Number.isSafeInteger(info?.max_bytes) && info.max_bytes>0 &&
+    Array.isArray(sites) && sites.every(s=>typeof s.id==='string' && typeof s.name==='string');
+  $('invitePanel').hidden=!enabled;
+  if(!enabled) {
+    lockUpload();
+    return;
+  }
+  inviteMaxBytes=info.max_bytes;
+  $('inviteSite').innerHTML='<option value="">自動判定</option>'+
+    sites.map(site=>`<option value="${esc(site.id)}">${esc(site.name)}</option>`).join('');
+}
+function fileBase64(file) {
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result.split(',',2)[1]);
+    reader.onerror=()=>reject(new Error('無法讀取所選檔案。'));
+    reader.readAsDataURL(file);
+  });
+}
+$('verifyInvite').onsubmit=async event=>{
+  event.preventDefault();
+  const form=event.currentTarget;
+  const code=$('inviteCode').value.trim();
+  $('inviteCode').value='';
+  if(!/^[A-Za-z0-9_-]{32,128}$/.test(code)) {
+    $('inviteMessage').textContent='邀請碼格式不正確。';
+    return;
+  }
+  const button=form.querySelector('button[type="submit"]');
+  button.disabled=true;
+  $('inviteMessage').textContent='正在驗證邀請碼。';
+  try {
+    const result=await inviteRequest('/api/invite/verify',code);
+    if(result.authorized!==true) throw new Error('邀請碼驗證失敗。');
+    inviteCredential=code;
+    form.hidden=true;
+    $('uploadAnalysis').hidden=false;
+    $('inviteMessage').textContent='邀請碼已驗證，請選擇檔案。';
+  } catch(error) {
+    $('inviteMessage').textContent=error.message;
+  } finally {
+    button.disabled=false;
+  }
+};
+$('uploadAnalysis').onsubmit=async event=>{
+  event.preventDefault();
+  const form=event.currentTarget;
+  const file=$('inviteFile').files[0];
+  if(!inviteCredential || !file) return;
+  if(!file.size || file.size>inviteMaxBytes || !/\.(csv|txt|tsv)$/i.test(file.name)) {
+    $('inviteMessage').textContent='請選擇 512 KiB 以內的非空 CSV、TXT 或 TSV。';
+    return;
+  }
+  const code=inviteCredential;
+  const button=form.querySelector('button[type="submit"]');
+  button.disabled=true;
+  $('inviteMessage').textContent='正在上傳並分析。';
+  try {
+    const data=await fileBase64(file);
+    if(inviteCredential!==code) return;
+    const body=JSON.stringify({filename:file.name, site:$('inviteSite').value||null, data});
+    const result=await inviteRequest('/api/invite/analysis',code,body);
+    if(inviteCredential!==code) return;
+    if(result.mode!==inviteMode || result.spec_version!==REPLAY.spec_version ||
+       result.files?.length!==1 || !result.files[0]?.hours?.length) throw new Error('分析回應格式不正確。');
+    display(result);
+    $('inviteFile').value='';
+    $('inviteMessage').textContent='分析完成。可在下方查看結果。';
+  } catch(error) {
+    $('inviteMessage').textContent=error.message;
+  } finally {
+    button.disabled=false;
+  }
+};
+$('endInvite').onclick=()=>{
+  lockUpload();
+  $('inviteMessage').textContent='已結束上傳。';
+};
 let catalog=[];
 async function getJSON(path, timeout) {
   const res=await fetch(apiBase+path, {mode:'cors', credentials:'omit', cache:'no-store',
@@ -375,6 +501,7 @@ async function connect() {
          !Array.isArray(data.sites) || !data.sites.every(s=>typeof s.id==='string' && typeof s.name==='string')) {
         throw new Error('Unexpected health response');
       }
+      configureInvite(data.invite_upload);
       catalog=data.sites;
       $('apiSite').innerHTML=catalog.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
       enableAnalysis(catalog.length>0);

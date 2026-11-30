@@ -300,7 +300,9 @@ class SensorFlags:
         return self._r3(f, i)
 
     def _compute_r7(self):
-        grp = [f for f in R7_GROUPS[self.site_type] if f in self.sd.fields]
+        grp = R7_GROUPS[self.site_type]
+        if not all(f in self.sd.fields for f in grp):
+            return  # v7.9 §4：只在三支探頭同時有效時比較
         valid_idx = []
         for i, t in enumerate(self.timeline):
             row = self.sd.rows.get(t)

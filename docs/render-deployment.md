@@ -38,7 +38,8 @@ Render 官方文件列出 Public Git Repository URL 可選 Branch 且採手動�
 | --- | --- | --- |
 | `GET /health` | `200` JSON，含 `status: "ok"`、`mode: "public_demo_replay"`、`spec_version: "v7.9"` 與核准場域的 `sites`。沒有核准場域時仍可用健康檢查 | Render 啟動中可能先回傳平台畫面，首頁會重試 |
 | `GET /api/analysis/{site}` | `200` JSON，含分析產出時間、模式、版本與單一場域的 `files` 結果。無請求主體，場域須在核准清單內 | 未核准或未知場域回 `404`，計算忙碌回 `503`，分析失敗回 `500` |
-| `POST`、`PUT`、`PATCH`、`DELETE` |  | `405`。本機寫入端點在公開服務不可用 |
+| `POST /api/invite/verify`、`POST /api/invite/analysis` | 設定邀請碼後，驗證邀請碼或執行單次檔案分析 | 未啟用回 `405`，邀請碼錯誤回 `401` |
+| 其他 `POST`、`PUT`、`PATCH`、`DELETE` |  | `405`。本機寫入端點在雲端不可用 |
 
 公開 API 唯讀回應只向 `https://hongcherry405-web.github.io` 加上 CORS 允許標頭。**任何可以存取公開網址的客戶端仍能直接查詢核准結果**，CORS 只限制瀏覽器的跨來源讀取，不提供身分驗證或授權。公開服務未掛載本機儀表板、設定檔、資料庫來源端點或設備介面。
 
@@ -57,3 +58,17 @@ Render 官方文件列出 Public Git Repository URL 可選 Branch 且採手動�
 - 重新部署、重啟或休眠會清除執行期本機檔案；免費服務無法附加持久磁碟。版本庫中的 CSV 可隨部署重新取得。上傳檔、SQLite 或時序紀錄不能依賴這個檔案系統長期保存。本展示僅使用記憶體 SQLite 及程序內分析快取。 [Render 免費方案](https://render.com/docs/free)
 - 公開展示沒有每小時資料同步與持續每日自檢排程。回放引擎的每日自檢仍依原規格對歷史資料執行。休眠及重啟無法保證正式排程持續運作。
 - 公開 GitHub、Pages 和 API 的資料可被下載或轉載。既有 GitHub 檔案和內嵌回放有自己的公開範圍，清空 `PUBLIC_DEMO_SITES` 只關閉 API 的場域。企業正式資料、設定、操作紀錄、金鑰和連線字串勿放入公開資產。此階段不加入身分驗證、寫入權限、政府 API 資料同步或 SCADA／PLC 連線。
+
+## 啟用邀請碼上傳
+
+在 Render 的 **Environment** 新增 `UPLOAD_INVITE_CODE`，再部署包含此功能的分支或提交。用下列命令在自己的電腦產生 32 位元組的隨機碼。將輸出填入 Render，並透過私下管道發給獲邀者。
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+頁面連上新版後端後會顯示「邀請碼上傳分析」。驗證邀請碼後，選擇 CSV、TXT 或 TSV。場域可自動判定或由使用者選定。檔案上限為 512 KiB，資料期間最多 31 天，另有限制欄列總格數。資料由既有 v7.9 規則以歷史回放分析，使用展示預設值，並顯示為「上傳分析（歷史資料）」。
+
+邀請功能預設關閉。啟用後，每次驗證與上傳都必須透過 HTTPS 傳送相同的 Bearer 邀請碼。上傳檔僅在該次請求中處理，結果直接回給該次請求，不寫入磁碟或公開快取，也未提供可分享的結果網址。瀏覽器只在頁面記憶體保存邀請碼，重新整理或按「結束上傳」後須重新驗證。邀請碼是共用憑證，無法逐人撤銷。若需撤銷，請在 Render 更換或移除該環境變數。
+
+Render 部署新版後，仍須透過 GitHub Pages 的既有審查與發布流程更新前端。公開範例場域仍由 `PUBLIC_DEMO_SITES` 獨立管理。
