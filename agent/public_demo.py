@@ -22,6 +22,7 @@ from .loader import DATA_DIR, SITES
 from .preview import build_preview_payload
 from .standards import StandardsMonitor
 from .store import Store
+from .trial_sampling import TrialSampling
 
 PAGES_ORIGIN = "https://hongcherry405-web.github.io"
 MODE = "public_demo_replay"
@@ -30,6 +31,8 @@ UPLOAD_LIMIT = 2 * 1024 * 1024
 MAX_UPLOAD_HOURS = 180 * 24
 UPLOAD_PATH = "/api/invite/analysis"
 VERIFY_PATH = "/api/invite/verify"
+SAMPLING_PATH = "/api/invite/sampling"
+INVITE_PATHS = (UPLOAD_PATH, VERIFY_PATH, SAMPLING_PATH)
 INVITE_FORMAT = re.compile(r"[A-Za-z0-9_-]{32,128}")
 
 
@@ -42,7 +45,7 @@ def analyze(site):
     return analyze_file((Path(DATA_DIR) / filename).read_bytes(), filename, expected_site=site)
 
 
-def analyze_file(raw, filename, *, expected_site=None, selected_site=None):
+def analyze_file(raw, filename, *, expected_site=None, selected_site=None, sampling=None):
     invited = expected_site is None
     sd, _ = upload.parse_upload(raw, filename, max_cells=300_000 if invited else None)
     if invited and (sd.end - sd.start).total_seconds() >= MAX_UPLOAD_HOURS * 3600:
@@ -78,12 +81,17 @@ def analyze_file(raw, filename, *, expected_site=None, selected_site=None):
         decision.pop("scada", None)
         decision.pop("report", None)
     payload.update(mode=INVITED_MODE if invited else MODE, generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    if invited and sampling is not None:
+        session = sampling.start(run.tasks)
+        if session:
+            payload["sampling_session"] = session
     return payload
 
 
 class PublicDemoServer(ThreadingHTTPServer):
     def __init__(self, address, sites, invite_code=None):
         self.invite_code = invite_code
+        self.sampling = TrialSampling()
         self.sites = sites
         self.results = {}
         self.analysis_lock = Lock()
@@ -152,7 +160,7 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
     do_PUT = do_PATCH = do_DELETE = reject_write
 
     def do_OPTIONS(self):
-        if (not self.server.invite_code or self.path not in (UPLOAD_PATH, VERIFY_PATH)
+        if (not self.server.invite_code or self.path not in INVITE_PATHS
                 or self.headers.get("Origin") != PAGES_ORIGIN
                 or self.headers.get("Access-Control-Request-Method") != "POST"):
             return self.reject_write()
@@ -165,7 +173,7 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         code = self.server.invite_code
-        if not code or self.path not in (UPLOAD_PATH, VERIFY_PATH):
+        if not code or self.path not in INVITE_PATHS:
             return self.reject_write()
         if self.headers.get("Origin") not in (None, PAGES_ORIGIN):
             return self.send_json(403, {"error": "不允許此網站來源"})
@@ -180,6 +188,8 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
         size = self.headers.get("Content-Length", "")
         if len(size) > 8 or not size.isascii() or not size.isdecimal() or not int(size):
             return self.send_json(400, {"error": "上傳請求長度不正確"})
+        if self.path == SAMPLING_PATH:
+            return self.save_sampling(int(size))
         if int(size) > 4 * ((UPLOAD_LIMIT + 2) // 3) + 2048:
             return self.send_json(413, {"error": "檔案不得超過 2 MiB"})
         if not self.server.analysis_lock.acquire(blocking=False):
@@ -197,7 +207,7 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
             raw = base64.b64decode(data, validate=True)
             if len(raw) > UPLOAD_LIMIT:
                 return self.send_json(413, {"error": "檔案不得超過 2 MiB"})
-            result = encode_json(analyze_file(raw, name, selected_site=site))
+            result = encode_json(analyze_file(raw, name, selected_site=site, sampling=self.server.sampling))
         except upload.UploadError as error:
             return self.send_json(422, {"error": str(error)})
         except (ValueError, OverflowError, RecursionError, TimeoutError):
@@ -207,6 +217,23 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
         finally:
             self.server.analysis_lock.release()
         return self.send_result(200, result)
+
+    def save_sampling(self, size):
+        if size > 4096:
+            return self.send_json(413, {"error": "回填內容超過大小限制"})
+        try:
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body, dict):
+                raise ValueError
+        except (ValueError, RecursionError, TimeoutError):
+            return self.send_json(400, {"error": "回填請求格式不正確"})
+        try:
+            result = self.server.sampling.save(body)
+        except KeyError as error:
+            return self.send_json(404, {"error": error.args[0]})
+        except (ValueError, OverflowError) as error:
+            return self.send_json(422, {"error": str(error)})
+        return self.send_json(200, result)
 
 
 def serve():

@@ -121,6 +121,9 @@ button{cursor:pointer}button.primary{background:var(--accent);border-color:var(-
 #analysisResults:not([hidden]){display:flex;flex-direction:column;gap:14px}
 #baseControls{padding:0;border:0;margin:8px 0;min-width:0}
 #baseControls:disabled{opacity:.62}
+#samplingDialog{width:min(92vw,420px);max-height:90vh;overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+#samplingDialog::backdrop{background:rgba(0,0,0,.55)}
+#samplingForm label,#samplingForm input{display:block;width:100%;margin:4px 0}
 .row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
 .filemeta{margin-top:10px;font-size:13px}
 #alertBox{border-width:3px}
@@ -231,6 +234,26 @@ td.nw{white-space:nowrap}
   </section>
   </div>
 </main>
+<dialog id="samplingDialog" aria-labelledby="samplingTitle">
+  <form id="samplingForm">
+    <h2 id="samplingTitle">試填附帶採樣</h2>
+    <p id="samplingTask"></p>
+    <p class="muted">請使用測試資料。回填最多暫存一小時，重新匯入、離開頁面或後端重啟後需重新試填。</p>
+    <label for="sampledAt">採樣日期與時間（台灣時間）</label>
+    <input id="sampledAt" name="sampled_at" type="datetime-local" required>
+    <label for="sampleBod">BOD5（mg/L）</label>
+    <input id="sampleBod" name="BOD5" type="number" min="0" step="any" required>
+    <label for="sampleSs">SS（mg/L）</label>
+    <input id="sampleSs" name="SS" type="number" min="0" step="any" required>
+    <label for="sampleNh">氨氮（mg/L）</label>
+    <input id="sampleNh" name="NH3N" type="number" min="0" step="any" required>
+    <p id="samplingMessage" role="status"></p>
+    <div class="row">
+      <button type="submit" class="primary">送出回填</button>
+      <button type="button" id="cancelSampling">關閉</button>
+    </div>
+  </form>
+</dialog>
 <script id="data" type="application/json">__DATA__</script>
 <script>
 const REPLAY=JSON.parse(document.getElementById('data').textContent);
@@ -303,7 +326,7 @@ function render(){if(!F)return;const t=now(),code=F.lights[H],col=LCOL[code];
 
   // 處理任務
   const tk=F.tasks.filter(x=>x.opened<=t).slice().reverse();
-  $('tasks').innerHTML=tk.map(x=>`<tr><td class="nw">${esc(x.id)}</td><td class="nw">${esc(x.opened)}</td><td>${esc(x.type)}</td><td class="nw ${x.priority==='P1'?'p1':''}">${esc(x.priority)}</td><td>${esc(x.phen)}</td><td>${esc(x.role)}<br><span class="meta">${esc(x.status_label||x.status)}</span></td></tr>`).join('');
+  $('tasks').innerHTML=tk.map(x=>`<tr><td class="nw">${esc(x.id)}</td><td class="nw">${esc(x.opened)}</td><td>${esc(x.type)}</td><td class="nw ${x.priority==='P1'?'p1':''}">${esc(x.priority)}</td><td>${esc(x.phen)}</td><td>${esc(x.role)}<br><span class="meta">${esc(x.status_label||x.status)}</span>${samplingAction(x)}</td></tr>`).join('');
   $('tasksEmpty').innerHTML=tk.length?'':'<p class="muted">基準時間以前沒有處理任務。</p>';
 
   // 資料來源
@@ -400,7 +423,57 @@ async function inviteRequest(path, code, body) {
   }
   return result;
 }
+function samplingAction(task) {
+  if(!P.sampling_session || task.type!=='附帶採樣' || task.status!=='open') return '';
+  const record=task.sampling_backfill;
+  const values=record?.fields;
+  const detail=values?`<br><span class="meta">已試填 · ${esc(values.sampled_at.replace('T',' '))} · BOD5 ${esc(values.BOD5)} · SS ${esc(values.SS)} · 氨氮 ${esc(values.NH3N)} mg/L</span>`:'';
+  return `${detail}<br><button type="button" data-sampling="${esc(task.id)}">${values?'修改試填':'試填採樣'}</button>`;
+}
+
+let samplingTask=null;
+$('tasks').onclick=event=>{
+  const id=event.target.closest('[data-sampling]')?.dataset.sampling;
+  if(!id || !F || !P.sampling_session || !inviteCredential) return;
+  samplingTask=F.tasks.find(task=>task.id===id);
+  const form=$('samplingForm');
+  form.reset();
+  for(const [field,value] of Object.entries(samplingTask.sampling_backfill?.fields||{})) {
+    form.elements.namedItem(field).value=value;
+  }
+  $('samplingTask').textContent=`工單 ${id}`;
+  $('samplingMessage').textContent='';
+  $('samplingDialog').showModal();
+};
+$('cancelSampling').onclick=()=>$('samplingDialog').close();
+$('samplingForm').onsubmit=async event=>{
+  event.preventDefault();
+  const form=event.currentTarget;
+  const task=samplingTask, payload=P, session=P.sampling_session;
+  if(!task || !session || !inviteCredential) return;
+  const fields=Object.fromEntries(new FormData(form));
+  for(const field of ['BOD5','SS','NH3N']) fields[field]=Number(fields[field]);
+  const button=form.querySelector('button[type="submit"]');
+  button.disabled=true;
+  $('samplingMessage').textContent='正在送出採樣回填。';
+  try {
+    const result=await inviteRequest('/api/invite/sampling',inviteCredential,
+      JSON.stringify({session,task_id:task.id,fields}));
+    if(P!==payload) return;
+    task.sampling_backfill=result;
+    render();
+    if(samplingTask===task) $('samplingMessage').textContent='採樣回填已暫存。';
+  } catch(error) {
+    if(P===payload && samplingTask===task) $('samplingMessage').textContent=error.message;
+  } finally {
+    button.disabled=false;
+  }
+};
+
 function lockUpload() {
+  $('samplingDialog').close();
+  $('samplingForm').reset();
+  samplingTask=null;
   inviteCredential='';
   $('inviteCode').value='';
   $('inviteFile').value='';
@@ -518,9 +591,12 @@ $('uploadAnalysis').onsubmit=async event=>{
     if(revision!==modeRevision || inviteCredential!==code) return;
     if(result.mode!==inviteMode || result.spec_version!==REPLAY.spec_version ||
        result.files?.length!==1 || !result.files[0]?.hours?.length) throw new Error('分析回應格式不正確。');
+    $('samplingDialog').close();
+    $('samplingForm').reset();
+    samplingTask=null;
     display(result);
     $('inviteFile').value='';
-    $('inviteMessage').textContent='分析完成。可在下方查看結果。';
+    $('inviteMessage').textContent=result.sampling_session?'分析完成。可在處理任務中試填附帶採樣。':'分析完成。可在下方查看結果。';
   } catch(error) {
     if(revision!==modeRevision) return;
     if(error.status===401) lockUpload();

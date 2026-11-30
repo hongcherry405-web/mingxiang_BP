@@ -4,12 +4,13 @@ import http.client
 import json
 import unittest
 import secrets
+from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 
 from agent import SPEC_VERSION
 from agent.public_demo import (
-    INVITED_MODE, MODE, PAGES_ORIGIN, UPLOAD_LIMIT, UPLOAD_PATH, VERIFY_PATH, PublicDemoServer, analyze,
+    INVITED_MODE, MODE, PAGES_ORIGIN, SAMPLING_PATH, UPLOAD_LIMIT, UPLOAD_PATH, VERIFY_PATH, PublicDemoServer, analyze,
 )
 
 
@@ -109,3 +110,35 @@ class PublicDemoTest(unittest.TestCase):
         self.assertEqual(self.request(port, UPLOAD_PATH)[0], 404)
         self.assertEqual(self.request(port, "/api/report", "POST", headers=headers)[0], 405)
         self.assertEqual(self.request(self.start_server(()), UPLOAD_PATH, "POST", headers=headers)[0], 405)
+
+    def test_sampling_backfill_is_scoped_to_invited_river_analysis(self):
+        code = secrets.token_urlsafe(32)
+        port = self.start_server((), code)
+        headers = {"Authorization": f"Bearer {code}", "Content-Type": "application/json"}
+        filename = "三爺宮溪.csv"
+        raw = (Path(__file__).resolve().parents[1] / filename).read_bytes()
+        body = json.dumps({"filename": filename, "data": base64.b64encode(raw).decode()})
+        status, _, result = self.request(port, UPLOAD_PATH, "POST", headers=headers, body=body)
+        self.assertEqual(status, 200)
+        file, = result["files"]
+        task = next(t for t in file["tasks"] if t["type"] == "附帶採樣")
+        other = next(t for t in file["tasks"] if t["type"] != "附帶採樣")
+        fields = {"sampled_at": "2026-01-08T08:30", "BOD5": 2.3, "SS": 0, "NH3N": 0.2}
+        record = {"session": result["sampling_session"], "task_id": task["id"], "fields": fields}
+        self.assertEqual(self.request(port, SAMPLING_PATH, "POST", body=json.dumps(record))[0], 401)
+        self.assertEqual(self.request(port, SAMPLING_PATH)[0], 404)
+
+        def save(**changes):
+            return self.request(port, SAMPLING_PATH, "POST", headers=headers,
+                                body=json.dumps({**record, **changes}))
+
+        self.assertEqual(save(task_id=other["id"])[0], 404)
+        self.assertEqual(save(session=secrets.token_urlsafe(32))[0], 404)
+        self.assertEqual(save(fields={**fields, "BOD5": -1})[0], 422)
+        status, response_headers, saved = save()
+        self.assertEqual(status, 200)
+        self.assertEqual(response_headers["Cache-Control"], "no-store")
+        self.assertEqual(saved["task_id"], task["id"])
+        self.assertEqual(saved["fields"], fields)
+        self.assertTrue(saved["saved_at"])
+        self.assertEqual(save(fields={**fields, "SS": 8})[2]["fields"]["SS"], 8)
