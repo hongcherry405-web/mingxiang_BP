@@ -162,8 +162,6 @@ td.nw{white-space:nowrap}
     <div class="row">
       <label for="exportRange">匯出期間</label>
       <select id="exportRange"><option value="168">近 7 日</option><option value="720">近 30 日</option><option value="all" selected>全部</option></select>
-      <button id="downloadReport" type="button">下載完整 HTML 分析報告</button>
-      <button id="printReport" type="button">列印或另存 PDF</button>
     </div>
     <div class="row" id="exOpts">
       <label class="chk"><input type="checkbox" value="hourly" checked>逐小時燈號(CSV)</label>
@@ -171,8 +169,11 @@ td.nw{white-space:nowrap}
       <label class="chk"><input type="checkbox" value="decisions" checked>決策與通知(CSV)</label>
       <label class="chk"><input type="checkbox" value="tasks" checked>處理任務(CSV)</label>
       <label class="chk"><input type="checkbox" value="json">完整紀錄(JSON)</label>
+      <label class="chk"><input type="checkbox" value="html">完整分析報告（HTML）</label>
+      <label class="chk"><input type="checkbox" value="pdf">分析報告（PDF 列印頁）</label>
+      <div class="row" id="exTrends" role="group" aria-label="趨勢圖 SVG" hidden></div>
     </div>
-    <div class="row" style="margin-top:10px"><button class="primary" type="button" id="exBtn">下載所選內容</button><span class="muted small">CSV 為 UTF-8(含 BOM),可直接用 Excel 開啟。</span></div>
+    <div class="row" style="margin-top:10px"><button class="primary" type="button" id="exBtn">匯出所選內容</button><span class="muted small">PDF 會開啟報告列印頁。CSV 可直接用 Excel 開啟。</span></div>
   </section>
   </div>
 </main>
@@ -308,6 +309,7 @@ function render(){if(!F)return;const t=now(),code=F.lights[H],col=LCOL[code];
     <div class="grid">${kp.join('')||'<p class="muted">此場域沒有可顯示的指標。</p>'}</div>`;
 
   drawTrends();
+  updateExportTrends();
 
   // 決策與通知
   const feed=[...F.decisions.filter(d=>d.time<=t).map(d=>({t:d.time,h:decItem(d)})),
@@ -388,11 +390,9 @@ function chart(c,i0,i1,standalone=false){
 function firstHour(range) { return range==='all'?0:Math.max(0,H-Number(range)+1); }
 function drawTrends(){
   const i0=firstHour($('trWin').value);
-  $('trends').innerHTML=F.trends.length?F.trends.map((c,i)=>{
-    const graph=chart(c,i0,H);
-    const download=graph.includes('<svg')?`<button type="button" data-save-trend="${i}">下載 SVG</button>`:'';
-    return `<div class="chart"><h3>${esc(c.title)}${c.unit?`(${esc(c.unit)})`:''}</h3>${graph}${download}</div>`;
-  }).join('')+'<p class="meta">虛線為分級門檻，紅色叉號為被感測器規則排除的實測值，紅色三角為達量測上限，斷線為缺值。</p>':
+  $('trends').innerHTML=F.trends.length?F.trends.map(c=>
+    `<div class="chart"><h3>${esc(c.title)}${c.unit?`(${esc(c.unit)})`:''}</h3>${chart(c,i0,H)}</div>`
+  ).join('')+'<p class="meta">虛線為分級門檻，紅色叉號為被感測器規則排除的實測值，紅色三角為達量測上限，斷線為缺值。</p>':
     '<p class="muted">此場域沒有趨勢資料。</p>';
 }
 $('trWin').onchange=()=>F&&drawTrends();
@@ -512,24 +512,37 @@ function previewExports() {
       return svg?`<h3>${esc(title)}</h3>${svg}`:'';
     }});
 }
-function reportHTML() { return previewExports().exReport(exportContext(firstHour($('exportRange').value))); }
-$('downloadReport').onclick=()=>{
+function updateExportTrends() {
+  const group=$('exTrends');
+  const checked=new Set([...group.querySelectorAll('input:checked')].map(input=>input.value));
   const i0=firstHour($('exportRange').value);
-  dl(exportBase(i0)+'_report.html',reportHTML(),'text/html;charset=utf-8');
-};
-$('printReport').onclick=()=>{
-  const url=URL.createObjectURL(new Blob([reportHTML()],{type:'text/html;charset=utf-8'}));
-  window.open(url,'_blank','noopener');
-  setTimeout(()=>URL.revokeObjectURL(url),60000);
-};
-$('trends').onclick=event=>{
-  const button=event.target.closest('[data-save-trend]');
-  if(!button || !F) return;
-  const c=F.trends[Number(button.dataset.saveTrend)],i0=firstHour($('trWin').value);
-  dl(`${exportBase(i0)}_${c.key}-trend.svg`,chart(c,i0,H,true),'image/svg+xml;charset=utf-8');
-};
+  const options=F.trends.map((trend,index)=>{
+    const available=trend.series.some(series=>[series.values,series.flagged,series.upper].some(
+      values=>values?.slice(i0,H+1).some(value=>value!=null)));
+    if(!available) return '';
+    const value=`trend-${index}`;
+    return `<label class="chk"><input type="checkbox" value="${value}"${checked.has(value)?' checked':''}>${esc(trend.title)}（SVG）</label>`;
+  }).join('');
+  group.innerHTML=options;
+  group.hidden=!options;
+}
+$('exportRange').onchange=()=>F&&updateExportTrends();
+
 $('exBtn').onclick=()=>{if(!F){alert('請先選擇檔案');return}const t=now(),i0=firstHour($('exportRange').value),from=F.hours[i0],base=exportBase(i0);
   const sel=[...document.querySelectorAll('#exOpts input:checked')].map(x=>x.value);if(!sel.length){alert('請至少選一項');return}
+  if(sel.includes('html') || sel.includes('pdf')) {
+    const report=previewExports().exReport(exportContext(i0));
+    if(sel.includes('pdf')) {
+      const url=URL.createObjectURL(new Blob([report],{type:'text/html;charset=utf-8'}));
+      window.open(url,'_blank','noopener');
+      setTimeout(()=>URL.revokeObjectURL(url),60000);
+    }
+    if(sel.includes('html'))dl(`${base}_report.html`,report,'text/html;charset=utf-8');
+  }
+  F.trends.forEach((trend,index)=>{
+    if(sel.includes(`trend-${index}`))
+      dl(`${base}_${trend.key}-trend.svg`,chart(trend,i0,H,true),'image/svg+xml;charset=utf-8');
+  });
   if(sel.includes('hourly'))dl(`${base}_hourly.csv`,previewExports().exHourly(exportContext(i0)),'text/csv;charset=utf-8');
   if(sel.includes('alerts'))dl(`${base}_alerts.csv`,csv([['事件編號','類型','原因','首次觸發','狀態(基準時間)'],...F.alerts.filter(a=>a.first_time.slice(0,16)>=from&&a.first_time.slice(0,16)<=t).map(a=>[a.event_id,a.type,a.reason,a.first_time,alStatusAt(a,t)])]),'text/csv;charset=utf-8');
   if(sel.includes('decisions'))dl(`${base}_decisions.csv`,csv([['決策編號','時間','動作庫編號','何時做','執行模式','風險','當時燈號','狀態','通知全文'],...F.decisions.filter(d=>d.time>=from&&d.time<=t).map(d=>[d.id,d.time,d.lid,d.when,d.mode,d.risk,d.light,d.status,d.text])]),'text/csv;charset=utf-8');
@@ -542,6 +555,7 @@ try{const th=localStorage.getItem('preview_theme');if(th)document.documentElemen
 $('theme').onclick=()=>{const cur=document.documentElement.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');const n=cur==='dark'?'light':'dark';document.documentElement.dataset.theme=n;try{localStorage.setItem('preview_theme',n)}catch(e){}};
 
 function display(payload) {
+  $('exTrends').textContent='';
   P=payload;
   $('resultMode').textContent=P.mode===archiveMode?'正式時序資料回放':'上傳分析（歷史資料）';
   const stamp=new Date(P.generated_at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei'});
