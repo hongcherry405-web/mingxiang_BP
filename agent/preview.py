@@ -121,9 +121,9 @@ button{cursor:pointer}button.primary{background:var(--accent);border-color:var(-
 #analysisResults:not([hidden]){display:flex;flex-direction:column;gap:14px}
 #baseControls{padding:0;border:0;margin:8px 0;min-width:0}
 #baseControls:disabled{opacity:.62}
-#samplingDialog{width:min(92vw,420px);max-height:90vh;overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
-#samplingDialog::backdrop{background:rgba(0,0,0,.55)}
-#samplingForm label,#samplingForm input{display:block;width:100%;margin:4px 0}
+#samplingDialog,#trialDialog{width:min(92vw,420px);max-height:90vh;overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+#samplingDialog::backdrop,#trialDialog::backdrop{background:rgba(0,0,0,.55)}
+#samplingForm label,#samplingForm input,#trialForm label,#trialForm input:not([type="checkbox"]),#trialForm select{display:block;width:100%;margin:4px 0}
 .row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
 .filemeta{margin-top:10px;font-size:13px}
 #alertBox{border-width:3px}
@@ -254,6 +254,15 @@ td.nw{white-space:nowrap}
     </div>
   </form>
 </dialog>
+<dialog id="trialDialog" aria-labelledby="trialTitle">
+  <form id="trialForm">
+    <h2 id="trialTitle"></h2>
+    <p class="muted">僅使用測試資料。表單記錄只在本次邀請碼匯入的工作階段暫存。</p>
+    <div id="trialFields"></div>
+    <p id="trialMessage" role="status"></p>
+    <div class="row"><button type="submit" class="primary">送出</button><button type="button" id="closeTrial">關閉</button></div>
+  </form>
+</dialog>
 <script id="data" type="application/json">__DATA__</script>
 <script>
 const REPLAY=JSON.parse(document.getElementById('data').textContent);
@@ -326,7 +335,7 @@ function render(){if(!F)return;const t=now(),code=F.lights[H],col=LCOL[code];
 
   // 處理任務
   const tk=F.tasks.filter(x=>x.opened<=t).slice().reverse();
-  $('tasks').innerHTML=tk.map(x=>`<tr><td class="nw">${esc(x.id)}</td><td class="nw">${esc(x.opened)}</td><td>${esc(x.type)}</td><td class="nw ${x.priority==='P1'?'p1':''}">${esc(x.priority)}</td><td>${esc(x.phen)}</td><td>${esc(x.role)}<br><span class="meta">${esc(x.status_label||x.status)}</span>${samplingAction(x)}</td></tr>`).join('');
+  $('tasks').innerHTML=tk.map(x=>`<tr><td class="nw">${esc(x.id)}</td><td class="nw">${esc(x.opened)}</td><td>${esc(x.type)}</td><td class="nw ${x.priority==='P1'?'p1':''}">${esc(x.priority)}</td><td>${esc(x.phen)}</td><td>${esc(x.role)}<br><span class="meta">${esc(x.status_label||x.status)}</span>${samplingAction(x)}${taskActions(x)}</td></tr>`).join('');
   $('tasksEmpty').innerHTML=tk.length?'':'<p class="muted">基準時間以前沒有處理任務。</p>';
 
   // 資料來源
@@ -337,7 +346,7 @@ function render(){if(!F)return;const t=now(),code=F.lights[H],col=LCOL[code];
 
 function decItem(d){const v=d.verification||{};
   return `<details class="item"><summary>${esc(d.time)} · ${esc(d.lid)} · 風險 ${esc(d.risk)} · ${esc(d.status)}${d.voided?' · 已作廢':''}</summary>
-  <div class="meta">決策編號 ${esc(d.id)} · 何時做 ${esc(d.when)} · 執行模式 ${esc(d.mode)} · 當時燈號 ${esc(d.light)}${d.confirm?' · 需人工確認':''}${v.result?` · 驗證 ${esc(v.result)}`:''}</div><pre>${esc(d.text)}</pre></details>`}
+  <div class="meta">決策編號 ${esc(d.id)} · 何時做 ${esc(d.when)} · 執行模式 ${esc(d.mode)} · 當時燈號 ${esc(d.light)}${d.confirm?' · 需人工確認':''}${v.result?` · 驗證 ${esc(v.result)}`:''}</div><pre>${esc(d.text)}</pre>${reportAction(d)}</details>`}
 const SHOWN={};
 function showList(id,items,empty){const n=SHOWN[id]||30;
   $(id).innerHTML=items.length?items.slice(0,n).join('')+(items.length>n?`<div class="item"><button type="button" data-more="${id}">顯示更多(共 ${items.length} 則)</button></div>`:''):`<p class="muted">${empty}</p>`}
@@ -430,12 +439,13 @@ function samplingRpiText(record) {
   return `RPI ${record.rpi.display} · ${record.rpi.level}（單次採樣值，非長期平均）`;
 }
 function samplingAction(task) {
-  if(!P.sampling_session || task.type!=='附帶採樣' || task.status!=='open') return '';
+  if(!P.sampling_session || task.type!=='附帶採樣') return '';
   const record=task.sampling_backfill;
   const values=record?.fields;
   const detail=values?`<br><span class="meta">已試填 · ${esc(values.sampled_at.replace('T',' '))} · BOD5 ${esc(values.BOD5)} · SS ${esc(values.SS)} · 氨氮 ${esc(values.NH3N)} mg/L</span>`:'';
   const index=samplingRpiText(record);
   const indexDetail=index?`<br><span class="meta">${esc(index)}</span>`:'';
+  if(!['open','awaiting_backfill','completed'].includes(task.status)) return detail+indexDetail;
   return `${detail}${indexDetail}<br><button type="button" data-sampling="${esc(task.id)}">${values?'修改試填':'試填採樣'}</button>`;
 }
 
@@ -468,7 +478,8 @@ $('samplingForm').onsubmit=async event=>{
     const result=await inviteRequest('/api/invite/sampling',inviteCredential,
       JSON.stringify({session,task_id:task.id,fields}));
     if(P!==payload) return;
-    task.sampling_backfill=result;
+    task.sampling_backfill={fields:result.fields,rpi:result.rpi,do_hour:result.do_hour,do_quality:result.do_quality,saved_at:result.saved_at};
+    if(result.status) updateTaskStatus(task,result);
     render();
     if(samplingTask===task) $('samplingMessage').textContent=['採樣回填已暫存。',samplingRpiText(result)].filter(Boolean).join(' ');
   } catch(error) {
@@ -478,7 +489,119 @@ $('samplingForm').onsubmit=async event=>{
   }
 };
 
+
+const privateTaskFields=new WeakMap();
+const reportChoices={是:'照建議執行',部分:'部分執行',否:'執行其他動作',未執行:'未執行'};
+const maintenanceLabels={device_id:'設備或感測器編號',clean_before:'清潔前讀值',clean_after:'清潔後讀值',
+  calibration_before:'校正前讀值',calibration_after:'校正後讀值',reference_reading:'參考儀器讀值',
+  parts_replaced:'是否更換零件',skipped_reason:'未執行或未取得讀值的原因'};
+
+function taskActions(task) {
+  if(!P.sampling_session || ['closed','voided'].includes(task.status)) return '';
+  const complete=task.status!=='completed'?` <button type="button" data-trial="complete" data-id="${esc(task.id)}">標記試用完成</button>`:'';
+  const saved=privateTaskFields.has(task)?'<span class="meta">已回填</span> ':'';
+  return `<br>${saved}<button type="button" data-trial="backfill" data-id="${esc(task.id)}">工單回填</button>${complete}`;
+}
+function reportAction(decision) {
+  if(!P.sampling_session || decision.kind!=='control' || decision.voided || decision.status==='voided') return '';
+  const report=decision.trial_report;
+  if(report) return `<p class="meta">已試用回報 · ${esc(reportChoices[report.as_advised])} · ${esc(decision.verification?.reason)}</p>`;
+  return `<button type="button" data-trial="report" data-id="${esc(decision.id)}">試用執行回報</button>`;
+}
+function inputField(name,label,type='text',value='',required=false) {
+  return `<label for="trial-${esc(name)}">${esc(label)}</label><input id="trial-${esc(name)}" name="${esc(name)}" type="${type}" value="${esc(value)}" maxlength="300"${required?' required':''}>`;
+}
+function confirmation(label) {
+  return `<label><input type="checkbox" name="confirmed" required> ${label}</label>`;
+}
+function updateTaskStatus(task,result) {
+  task.status=result.status;
+  task.status_label=result.status_label;
+  task.verification=result.verification;
+  for(const field of task.required) {
+    if(Object.hasOwn(result.fields,field.k)) field.filled=true;
+  }
+}
+
+let trialTarget=null;
+document.addEventListener('click',event=>{
+  const button=event.target.closest('[data-trial]');
+  if(!button || !P.sampling_session || !inviteCredential) return;
+  const {trial:op,id}=button.dataset;
+  const isReport=op==='report';
+  const target=(isReport?F.decisions:F.tasks).find(x=>x.id===id);
+  trialTarget={op,target,payload:P};
+  $('trialTitle').textContent=`${{report:'試用執行回報',backfill:'工單回填',complete:'標記試用完成'}[op]} · ${id}`;
+  $('trialMessage').textContent='';
+  if(isReport) {
+    $('trialFields').innerHTML='<label for="trial-outcome">執行結果</label><select id="trial-outcome" name="as_advised">'+
+      Object.entries(reportChoices).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')+'</select>'+
+      inputField('executor','回報人（測試代稱）','text','',true)+
+      '<div id="trialExecution">'+inputField('executed_at','實際執行時間（台灣時間）','datetime-local','',true)+
+      inputField('action_taken','實際執行內容','text',target.advice||'',true)+
+      inputField('level_taken','實際使用控制級別（適用時填寫）')+confirmation('確認為實際執行時間')+'</div>';
+    $('trial-outcome').onchange=event=>{
+      const disabled=event.target.value==='未執行';
+      $('trialExecution').hidden=disabled;
+      $('trialExecution').querySelectorAll('input').forEach(input=>{input.disabled=disabled;});
+    };
+  } else {
+    const saved=privateTaskFields.get(target)||{};
+    const samplingFields=['sampled_at','BOD5','SS','NH3N'];
+    const fields=target.required.filter(field=>!samplingFields.includes(field.k));
+    const {device_id,parts_replaced,skipped_reason}=maintenanceLabels;
+    const maintenance=target.type==='清潔與校正'?maintenanceLabels:{device_id,parts_replaced,skipped_reason};
+    if(target.type==='標準更新確認' && !fields.some(field=>field.k==='reconfig_record'))
+      fields.push({k:'reconfig_record',label:'重新設定的紀錄（已修正時填寫）'});
+    $('trialFields').innerHTML=op==='complete'?
+      inputField('completed_at','實際完成時間（台灣時間）','datetime-local','',true)+confirmation('確認為實際完成時間'):'';
+    $('trialFields').innerHTML+=[...fields,...Object.entries(maintenance).map(([k,label])=>({k,label}))].map(({k,label})=>{
+      const type=k==='confirm_date'?'date':['maintained_at','measured_at','confirmed_at'].includes(k)?'datetime-local':'text';
+      return inputField(k,label,type,saved[k]||'');
+    }).join('');
+    if(target.type==='附帶採樣') $('trialFields').insertAdjacentHTML('beforeend','<p class="muted">採樣時間與檢測數值請由同一工單的「試填採樣」送出。</p>');
+  }
+  $('trialDialog').showModal();
+});
+$('closeTrial').onclick=()=>$('trialDialog').close();
+$('trialForm').onsubmit=async event=>{
+  event.preventDefault();
+  const {op,target,payload}=trialTarget;
+  const isReport=op==='report';
+  const fields=Object.fromEntries(new FormData(event.currentTarget));
+  const {confirmed,completed_at}=fields;
+  delete fields.confirmed;
+  delete fields.completed_at;
+  const body={session:payload.sampling_session,fields,confirmed:confirmed==='on'};
+  if(isReport) body.decision_id=target.id;
+  else Object.assign(body,{task_id:target.id,op,completed_at});
+  const button=event.currentTarget.querySelector('button[type="submit"]');
+  button.disabled=true;
+  $('trialMessage').textContent='正在送出。';
+  try {
+    const result=await inviteRequest('/api/invite/'+(isReport?'report':'task'),inviteCredential,JSON.stringify(body));
+    if(P!==payload) return;
+    if(isReport) Object.assign(target,{trial_report:result.report,status:result.status,verification:result.verification});
+    else {
+      privateTaskFields.set(target,result.fields);
+      updateTaskStatus(target,result);
+    }
+    render();
+    if(trialTarget?.target===target) $('trialMessage').textContent='已暫存。'+(result.verification?.reason||'');
+  } catch(error) {
+    if(P===payload && trialTarget?.target===target) $('trialMessage').textContent=error.message;
+  } finally {
+    button.disabled=false;
+  }
+};
+
+function resetTrialForm() {
+  $('trialDialog').close();
+  $('trialFields').textContent='';
+  trialTarget=null;
+}
 function lockUpload() {
+  resetTrialForm();
   $('samplingDialog').close();
   $('samplingForm').reset();
   samplingTask=null;
@@ -599,12 +722,13 @@ $('uploadAnalysis').onsubmit=async event=>{
     if(revision!==modeRevision || inviteCredential!==code) return;
     if(result.mode!==inviteMode || result.spec_version!==REPLAY.spec_version ||
        result.files?.length!==1 || !result.files[0]?.hours?.length) throw new Error('分析回應格式不正確。');
+    resetTrialForm();
     $('samplingDialog').close();
     $('samplingForm').reset();
     samplingTask=null;
     display(result);
     $('inviteFile').value='';
-    $('inviteMessage').textContent=result.sampling_session?'分析完成。可在處理任務中試填附帶採樣。':'分析完成。可在下方查看結果。';
+    $('inviteMessage').textContent=result.sampling_session?'分析完成。可試用工單回填及控制類決策回報。':'分析完成。可在下方查看結果。';
   } catch(error) {
     if(revision!==modeRevision) return;
     if(error.status===401) lockUpload();

@@ -1042,10 +1042,10 @@ class Agent:
                                     "result": v["result"], "reason": v["reason"], "reported": True})
 
     # ================================================================ 人工執行回報 10.9
-    def report(self, decision_id, form, now=None):
+    def report(self, decision_id, form, now=None, *, demonstration=False):
         """10.9 人工執行回報(v7.8):四種回報(照建議執行、部分執行、執行其他動作、未執行),均計為已回報。
         寫入對象只有 execution_report;execution_evidence 由系統依回報內容產生。"""
-        if self.mode == "replay":
+        if self.mode == "replay" and not demonstration:
             raise PermissionError("回放模式不接受人工執行回報(第 16 節規則 4)")
         if not self.p("execution_report_enabled") and self.cfg.raw("execution_report_enabled") is False:
             raise PermissionError("execution_report_enabled 為關閉")
@@ -1101,7 +1101,10 @@ class Agent:
         d["verification"]["result"] = trial["verification"]["result"]
         d["verification"]["reason"] = trial["verification"]["reason"]
         d["verification"].pop("note", None)      # note 只放回報者備註;10.9 目前沒有備註欄位,不寫入
-        if outcome == "executed_as_advised":
+        if outcome == "executed_as_advised" and demonstration:
+            d["status"] = "closed"
+            d["verification"].update(result="unverifiable", reason="試用回報，歷史資料無法驗證執行成效")
+        elif outcome == "executed_as_advised":
             self._attribute(d, now)
             if d["verification"]["result"] is None:
                 d["status"] = "verifying"

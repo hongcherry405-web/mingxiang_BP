@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from agent import SPEC_VERSION
 from agent.public_demo import (
-    INVITED_MODE, MODE, PAGES_ORIGIN, SAMPLING_PATH, UPLOAD_LIMIT, UPLOAD_PATH, VERIFY_PATH, PublicDemoServer, analyze,
+    INVITED_MODE, MODE, PAGES_ORIGIN, REPORT_PATH, SAMPLING_PATH, TASK_PATH, UPLOAD_LIMIT, UPLOAD_PATH, VERIFY_PATH, PublicDemoServer, analyze,
 )
 
 
@@ -154,3 +154,46 @@ class PublicDemoTest(unittest.TestCase):
         no_data = save(fields={**fields, "sampled_at": "2026-05-02T09:30"})[2]
         self.assertEqual(no_data["rpi"]["missing"], ["DO"])
         self.assertEqual(no_data["do_quality"], "沒有該小時的現場資料")
+
+        def task_action(op, fields, **extra):
+            return self.request(port, TASK_PATH, "POST", headers=headers, body=json.dumps({
+                "session": result["sampling_session"], "task_id": task["id"], "op": op, "fields": fields, **extra,
+            }))
+
+        self.assertEqual(task_action("backfill", {"BOD5": "99"})[0], 422)
+        self.assertEqual(task_action("backfill", {"work_order_no": "TEST-01"})[2]["fields"]["work_order_no"], "TEST-01")
+        completed_at = "2026-01-08T10:00"
+        self.assertEqual(task_action("complete", {}, completed_at=completed_at)[0], 422)
+        pending = task_action("complete", {}, completed_at=completed_at, confirmed=True)[2]
+        self.assertEqual(pending["status"], "awaiting_backfill")
+        verified = task_action("backfill", {"maintained_at": completed_at, "personnel": "測試"})[2]
+        self.assertEqual(verified["status"], "closed")
+        self.assertEqual(verified["verification"]["result"], "verified")
+
+    def test_invited_control_report_keeps_demo_separate_from_live(self):
+        code = secrets.token_urlsafe(32)
+        port = self.start_server((), code)
+        headers = {"Authorization": f"Bearer {code}", "Content-Type": "application/json"}
+        filename = "專家系統.csv"
+        raw = (Path(__file__).resolve().parents[1] / filename).read_bytes()
+        body = json.dumps({"filename": filename, "data": base64.b64encode(raw).decode()})
+        status, _, result = self.request(port, UPLOAD_PATH, "POST", headers=headers, body=body)
+        self.assertEqual(status, 200)
+        decision = next(d for d in result["files"][0]["decisions"] if d["kind"] == "control")
+
+        def report(fields, **extra):
+            return self.request(port, REPORT_PATH, "POST", headers=headers, body=json.dumps({
+                "session": result["sampling_session"], "decision_id": decision["id"], "fields": fields, **extra,
+            }))
+
+        self.assertEqual(report({"as_advised": "未執行"})[0], 422)
+        fields = {"as_advised": "是", "executor": "測試", "executed_at": "2026-06-20T08:00",
+                  "action_taken": decision["advice"], "level_taken": "1"}
+        self.assertEqual(report(fields)[0], 422)
+        status, _, saved = report(fields, confirmed=True)
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(saved["report"]["as_advised"], "是")
+        self.assertEqual(saved["execution_evidence"]["outcome"], "executed_as_advised")
+        self.assertEqual(saved["verification"]["result"], "unverifiable")
+        self.assertNotIn("executor", saved["report"])
+        self.assertEqual(report(fields, confirmed=True)[0], 422)

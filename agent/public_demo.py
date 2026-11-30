@@ -32,7 +32,9 @@ MAX_UPLOAD_HOURS = 180 * 24
 UPLOAD_PATH = "/api/invite/analysis"
 VERIFY_PATH = "/api/invite/verify"
 SAMPLING_PATH = "/api/invite/sampling"
-INVITE_PATHS = (UPLOAD_PATH, VERIFY_PATH, SAMPLING_PATH)
+TASK_PATH = "/api/invite/task"
+REPORT_PATH = "/api/invite/report"
+INVITE_PATHS = (UPLOAD_PATH, VERIFY_PATH, SAMPLING_PATH, TASK_PATH, REPORT_PATH)
 INVITE_FORMAT = re.compile(r"[A-Za-z0-9_-]{32,128}")
 
 
@@ -82,7 +84,7 @@ def analyze_file(raw, filename, *, expected_site=None, selected_site=None, sampl
         decision.pop("report", None)
     payload.update(mode=INVITED_MODE if invited else MODE, generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
     if invited and sampling is not None:
-        session = sampling.start(run.tasks, result)
+        session = sampling.start(run, result)
         if session:
             payload["sampling_session"] = session
     return payload
@@ -188,8 +190,10 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
         size = self.headers.get("Content-Length", "")
         if len(size) > 8 or not size.isascii() or not size.isdecimal() or not int(size):
             return self.send_json(400, {"error": "上傳請求長度不正確"})
-        if self.path == SAMPLING_PATH:
-            return self.save_sampling(int(size))
+        if self.path != UPLOAD_PATH:
+            handlers = {SAMPLING_PATH: self.server.sampling.save, TASK_PATH: self.server.sampling.save_task,
+                        REPORT_PATH: self.server.sampling.save_report}
+            return self.save_trial(int(size), handlers[self.path])
         if int(size) > 4 * ((UPLOAD_LIMIT + 2) // 3) + 2048:
             return self.send_json(413, {"error": "檔案不得超過 2 MiB"})
         if not self.server.analysis_lock.acquire(blocking=False):
@@ -218,7 +222,7 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
             self.server.analysis_lock.release()
         return self.send_result(200, result)
 
-    def save_sampling(self, size):
+    def save_trial(self, size, save):
         if size > 4096:
             return self.send_json(413, {"error": "回填內容超過大小限制"})
         try:
@@ -228,10 +232,10 @@ class PublicDemoHandler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError, TimeoutError):
             return self.send_json(400, {"error": "回填請求格式不正確"})
         try:
-            result = self.server.sampling.save(body)
+            result = save(body)
         except KeyError as error:
             return self.send_json(404, {"error": error.args[0]})
-        except (ValueError, OverflowError) as error:
+        except (ValueError, OverflowError, PermissionError) as error:
             return self.send_json(422, {"error": str(error)})
         return self.send_json(200, result)
 
