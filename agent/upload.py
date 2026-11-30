@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 from datetime import datetime
 
-from .loader import FIELD_ALIASES, parse_lines
+from .loader import FIELD_ALIASES, _split, find_header, parse_lines
 from .store import ROOT, file_hash, short_name
 
 UPLOAD_DIR = os.path.join(ROOT, "data_store", "uploads")
@@ -44,7 +44,7 @@ def _delimiter(lines):
     raise UploadError("找不到標頭列(第一欄須為「日期」、第二欄為「小時」)")
 
 
-def parse_upload(raw: bytes, filename: str):
+def parse_upload(raw: bytes, filename: str, *, max_cells=None):
     """檢查並解析上傳檔(不指定場域);回傳 (SiteData, info)。欄位以原始欄位名(「 - 」後)保存,
     場域歸屬後才依該場域類型對應程式欄位代碼,所以更正場域不必重新解析。不寫入任何檔案。"""
     if not raw:
@@ -57,6 +57,10 @@ def parse_upload(raw: bytes, filename: str):
     text, enc = decode(raw)
     lines = text.splitlines()
     delim = _delimiter(lines)
+    if max_cells is not None:
+        header = find_header(lines, delim)
+        if header is not None and len(_split(lines[header], delim)) * (len(lines) - header) > max_cells:
+            raise UploadError("資料欄列數超過線上分析上限")
     try:
         sd = parse_lines(lines, "upload", {"type": "raw", "name": filename, "file": filename}, delim)
     except ValueError as e:

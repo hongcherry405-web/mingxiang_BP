@@ -1,17 +1,21 @@
 """公開服務的資料邊界與 HTTP 版分析驗收。"""
+import base64
 import http.client
 import json
 import unittest
+import secrets
 from threading import Thread
 from unittest.mock import patch
 
 from agent import SPEC_VERSION
-from agent.public_demo import MODE, PAGES_ORIGIN, PublicDemoServer, analyze
+from agent.public_demo import (
+    INVITED_MODE, MODE, PAGES_ORIGIN, UPLOAD_LIMIT, UPLOAD_PATH, VERIFY_PATH, PublicDemoServer, analyze,
+)
 
 
 class PublicDemoTest(unittest.TestCase):
-    def start_server(self, sites):
-        server = PublicDemoServer(("127.0.0.1", 0), sites)
+    def start_server(self, sites, code=None):
+        server = PublicDemoServer(("127.0.0.1", 0), sites, code)
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
@@ -19,12 +23,12 @@ class PublicDemoTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return server.server_port
 
-    def request(self, port, path, method="GET", origin=PAGES_ORIGIN):
+    def request(self, port, path, method="GET", origin=PAGES_ORIGIN, headers=None, body=None):
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
         try:
-            conn.request(method, path, headers={"Origin": origin})
+            conn.request(method, path, body=body, headers={"Origin": origin, **(headers or {})})
             response = conn.getresponse()
-            return response.status, response.headers, json.load(response)
+            return response.status, response.headers, json.load(response) if response.status != 204 else None
         finally:
             conn.close()
 
@@ -70,3 +74,38 @@ class PublicDemoTest(unittest.TestCase):
             self.assertIn("回放期間無已保存的外部資料", file["external_reason"])
             self.assertEqual(self.request(port, "/api/analysis/fishpond")[2], result)
             run.assert_called_once_with("fishpond")
+
+    def test_invited_upload_is_private_and_authenticated(self):
+        code = secrets.token_urlsafe(32)
+        port = self.start_server((), code)
+        headers = {"Authorization": f"Bearer {code}", "Content-Type": "application/json"}
+        status, response_headers, _ = self.request(port, UPLOAD_PATH, "OPTIONS", headers={
+            "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "authorization,content-type",
+        })
+        self.assertEqual(status, 204)
+        self.assertEqual(response_headers["Access-Control-Allow-Origin"], PAGES_ORIGIN)
+        self.assertIn("Authorization", response_headers["Access-Control-Allow-Headers"])
+        self.assertEqual(self.request(port, VERIFY_PATH, "POST")[0], 401)
+        self.assertEqual(self.request(port, VERIFY_PATH, "POST", origin="https://example.com", headers=headers)[0], 403)
+        self.assertEqual(self.request(port, VERIFY_PATH, "POST", headers=headers)[2], {"authorized": True})
+        self.assertEqual(self.request(port, UPLOAD_PATH, "POST")[0], 401)
+        self.assertEqual(self.request(port, UPLOAD_PATH, "POST", headers=headers, body="[]")[0], 400)
+
+        def upload_rows(rows):
+            raw = base64.b64encode(rows.encode()).decode()
+            body = json.dumps({"filename": "upload.csv", "site": "fishpond", "data": raw})
+            return self.request(port, UPLOAD_PATH, "POST", headers=headers, body=body)
+
+        self.assertEqual(upload_rows("日期,小時,DO1 即時值\n2026/06/20,0,4\n2026/12/20,0,3")[0], 422)
+        self.assertEqual(upload_rows("x" * (UPLOAD_LIMIT + 30))[0], 413)
+        status, response_headers, result = upload_rows("日期,小時,DO1 即時值\n2026/06/20,0,4\n2026/06/20,1,3")
+        self.assertEqual(status, 200)
+        self.assertEqual(response_headers["Cache-Control"], "no-store")
+        self.assertEqual(result["mode"], INVITED_MODE)
+        file, = result["files"]
+        self.assertEqual(file["file"], "upload.csv")
+        self.assertEqual(file["hours"], ["2026-06-20 00:00", "2026-06-20 01:00"])
+        self.assertEqual(self.request(port, "/api/analysis/fishpond")[0], 404)
+        self.assertEqual(self.request(port, UPLOAD_PATH)[0], 404)
+        self.assertEqual(self.request(port, "/api/report", "POST", headers=headers)[0], 405)
+        self.assertEqual(self.request(self.start_server(()), UPLOAD_PATH, "POST", headers=headers)[0], 405)
