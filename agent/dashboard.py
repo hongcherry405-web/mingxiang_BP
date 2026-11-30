@@ -649,8 +649,8 @@ return `<tr><td>${esc(t.id)}<div class="muted">${esc(t.opened)}</div></td><td>${
 // 4 每日自檢
 const sc=upTo(D.selfchecks,now);$('selfcheck').innerHTML=sc.slice(-3).reverse().map(s=>`<div class="item"><div class="meta">${esc(s.time)}${s.failed?' · <b class="p1">失敗,F2</b>':''}</div>${esc(s.text)}</div>`).join('')||'<p class="muted">尚未執行每日自檢。</p>';
 // 5 待回報清單
-const pend=decs.filter(d=>d.kind==='control'&&!d.report.reported&&d.status!=='voided'&&(D.mode==='replay'||d.status!=='closed'));   // 回放的 status 為回放結束時的終態,依目前時刻列出未回報者
-$('pending').innerHTML=(D.mode==='replay'?'<p class="muted">回放示範:可開啟回報單檢視,但不接受送出(第 16 節規則 4)。</p>':'')+
+const pend=D.mode==='replay'?[]:decs.filter(d=>d.kind==='control'&&!d.report.reported&&!['voided','closed'].includes(d.status));
+$('pending').innerHTML=D.mode==='replay'?'<p class="muted">歷史回放的待回報清單依 v7.9 第 16 節留空。</p>':
 (pend.slice(-60).reverse().map(d=>`<div class="item"><div class="meta">${esc(d.time)} · ${esc(siteName[d.site])} · ${esc(d.lid)} · ${esc(d.status)}</div>${esc(d.id)}:${esc(d.advice||'')}<div class="btns"><button data-repopen="${esc(d.id)}">填寫回報</button></div></div>`).join('')||'<p class="muted">沒有待回報的控制類決策。</p>');
 // 8
 drawTrends(h,site);

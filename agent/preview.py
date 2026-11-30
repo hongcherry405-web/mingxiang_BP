@@ -352,10 +352,11 @@ function render(){if(!F)return;const t=now(),code=F.lights[H],col=LCOL[code];
     ...F.notes.filter(n=>n.time<=t).map(n=>({t:n.time,h:`<div class="item"><div class="meta">${esc(n.time)} · 通知 · ${esc(n.type)}</div><pre>${esc(n.text)}</pre></div>`}))].sort((a,b)=>a.t<b.t?1:-1);
   showList('decisions',feed.map(x=>x.h),'基準時間以前沒有決策或通知(正常時靜默)。');
 
-  const pending=F.decisions.filter(d=>d.time<=t && d.kind==='control' &&
-    !d.voided && d.status!=='voided' && !d.reported && !d.report?.reported && !d.trial_report).slice().reverse();
+  const canReport=activeMode==='upload' && P.mode===inviteMode && !!P.sampling_session;
+  const pending=canReport?F.decisions.filter(d=>d.time<=t && d.kind==='control' &&
+    !d.voided && d.status!=='voided' && !d.reported && !d.report?.reported && !d.trial_report).slice().reverse():[];
   showList('pendingReports',pending.map(d=>`<div class="item"><div class="meta">${esc(d.time)} · ${esc(d.id)} · ${esc(d.lid)}</div>
-    <p>${esc(d.advice||'')}</p>${reportAction(d)}</div>`),'沒有待回報的控制類決策。');
+    <p>${esc(d.advice||'')}</p>${reportAction(d)}</div>`),activeMode==='history'?'歷史回放的待回報清單依 v7.9 第 16 節留空。':'沒有待回報的控制類決策。');
   const checks=(P.selfchecks||[]).filter(check=>check.time<=t).slice().reverse();
   showList('selfchecks',checks.map(check=>`<details class="item"><summary>${esc(check.time)}${check.failed?' · 自檢失敗（F2）':''}</summary><pre>${esc(check.text)}</pre></details>`),
     P.selfchecks==null?'此分析版本未提供每日自檢資料。':'基準時間以前沒有每日自檢報告。');
@@ -602,7 +603,7 @@ function taskActions(task) {
   return `<br>${saved}<button type="button" data-trial="backfill" data-id="${esc(task.id)}">工單回填</button>${complete}`;
 }
 function reportAction(decision) {
-  if(!P.sampling_session || decision.kind!=='control' || decision.voided || decision.status==='voided') return '';
+  if(activeMode!=='upload' || P.mode!==inviteMode || !P.sampling_session || decision.kind!=='control' || decision.voided || decision.status==='voided') return '';
   const report=decision.trial_report;
   if(report) return `<p class="meta">已試用回報 · ${esc(reportChoices[report.as_advised])} · ${esc(decision.verification?.reason)}</p>`;
   return `<button type="button" data-trial="report" data-id="${esc(decision.id)}">試用執行回報</button>`;
