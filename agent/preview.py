@@ -147,8 +147,8 @@ td.nw{white-space:nowrap}
 <main>
   <section>
     <h2>選擇功能</h2>
-    <h3 class="mode-heading"><button id="historyMode" type="button" aria-expanded="false" aria-controls="historyPanel">歷史回放</button></h3>
-    <div class="mode-panel" id="historyPanel" role="region" aria-labelledby="historyMode" hidden>
+    <div class="mode-panel" id="historyPanel" role="region" aria-labelledby="historyTitle" hidden>
+      <h3 id="historyTitle" tabindex="-1">歷史回放</h3>
       <p id="historyAvailability" role="status">正在確認正式時序儲存。</p>
       <div id="archivePanel" hidden>
         <form id="archiveLogin" class="row">
@@ -162,7 +162,6 @@ td.nw{white-space:nowrap}
           <button type="button" id="runArchive">讀取並回放</button>
         </div>
         <span id="archiveMessage" role="status"></span>
-        <button type="button" id="archiveGoUpload" hidden>前往匯入資料</button>
       </div>
       <form class="row" id="replayRange" hidden style="margin-top:10px">
         <label for="replayFrom">回放起日</label><input id="replayFrom" type="date" required>
@@ -196,7 +195,7 @@ td.nw{white-space:nowrap}
         </div>
       </form>
       <p id="inviteMessage" role="status" aria-live="polite"></p>
-      <button type="button" id="openSavedArchive" hidden>前往歷史回放</button>
+      <button type="button" id="openSavedArchive" aria-controls="historyPanel" hidden>前往歷史回放</button>
     </div>
     <div class="row mode-status">
       <button id="reconnect" type="button" hidden>重新連線</button>
@@ -742,7 +741,7 @@ function offerSavedArchive(code, id) {
   $('openSavedArchive').hidden=false;
   $('openSavedArchive').onclick=()=>{
     setMode('history');
-    $('historyMode').focus();
+    $('historyTitle').focus();
     loadArchiveSources(code,id);
   };
 }
@@ -787,14 +786,12 @@ function setMode(mode) {
   const history=mode==='history';
   $('historyPanel').hidden=!history;
   $('invitePanel').hidden=history;
-  $('historyMode').setAttribute('aria-expanded',String(history));
   $('uploadMode').setAttribute('aria-expanded',String(!history));
   $('inviteMessage').textContent='';
   clearArchiveSelection();
   lockUpload();
   if(history) clearResult();
 }
-$('historyMode').onclick=()=>setMode('history');
 $('uploadMode').onclick=()=>setMode('upload');
 
 function clearArchiveSelection() {
@@ -802,13 +799,8 @@ function clearArchiveSelection() {
   $('archiveCode').value='';
   $('archiveSource').textContent='';
   $('archivePicker').hidden=true;
-  $('archiveGoUpload').hidden=true;
   $('archiveMessage').textContent='';
 }
-$('archiveGoUpload').onclick=()=>{
-  setMode('upload');
-  $('uploadMode').focus();
-};
 $('archiveLogin').onsubmit=event=>{
   event.preventDefault();
   loadArchiveSources($('archiveCode').value.trim());
@@ -827,7 +819,6 @@ async function loadArchiveSources(code, savedId) {
     $('archiveSource').innerHTML=result.sources.map(item=>`<option value="${esc(item.id)}">${esc(item.filename)} · ${esc(item.site)} · ${esc(item.start)} 至 ${esc(item.end)}</option>`).join('');
     $('archivePicker').hidden=!result.sources.length;
     const empty=!result.sources.length;
-    $('archiveGoUpload').hidden=!empty;
     $('archiveMessage').textContent=empty?'請先匯入並儲存資料。':'';
     if(result.sources.some(item=>item.id===savedId)) $('archiveSource').value=savedId;
   } catch(error) {
