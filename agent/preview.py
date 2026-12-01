@@ -565,11 +565,12 @@ let modeRevision=0;
 let inviteCredential='';
 let inviteMaxBytes=0;
 
-async function inviteRequest(path, code, body) {
+const archiveReplayTimeout=5*60*1000;
+async function inviteRequest(path, code, body, timeout=body?120000:15000) {
   const headers={Authorization:'Bearer '+code};
   if(body) headers['Content-Type']='application/json';
   const res=await fetch(apiBase+path, {method:'POST', headers, body, mode:'cors',
-    credentials:'omit', cache:'no-store', redirect:'error', signal:AbortSignal.timeout(body?120000:15000)});
+    credentials:'omit', cache:'no-store', redirect:'error', signal:AbortSignal.timeout(timeout)});
   if(!res.headers.get('content-type')?.includes('application/json')) throw new Error('服務無法回應，請稍後重試。');
   const result=await res.json();
   if(!res.ok) {
@@ -845,16 +846,18 @@ $('runArchive').onclick=async()=>{
   const revision=modeRevision, id=$('archiveSource').value;
   if(activeMode!=='history' || !archiveCredential || !id) return;
   $('runArchive').disabled=true;
-  $('archiveMessage').textContent='正在重跑歷史分析。';
+  $('archiveMessage').textContent='正在重跑整份歷史資料的分析，資料較多時可能需要數分鐘。';
   try {
-    const result=await inviteRequest('/api/archive/replay',archiveCredential,JSON.stringify({id}));
+    const result=await inviteRequest('/api/archive/replay',archiveCredential,JSON.stringify({id}),archiveReplayTimeout);
     if(revision!==modeRevision) return;
     if(result.mode!==archiveMode || result.spec_version!==specVersion || !result.files?.[0]?.hours?.length)
       throw new Error('正式時序資料回放格式不正確。');
     display(result);
     $('archiveMessage').textContent='已載入，可設定回放起訖日期。';
   } catch(error) {
-    if(revision===modeRevision) $('archiveMessage').textContent=error.message;
+    if(revision===modeRevision) $('archiveMessage').textContent=error.name==='TimeoutError'
+      ?'等待回放已超過 5 分鐘。資料已儲存，請稍後再次按「讀取並回放」。'
+      :error.message;
   } finally {
     $('runArchive').disabled=false;
   }
